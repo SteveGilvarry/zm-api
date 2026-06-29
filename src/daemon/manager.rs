@@ -1868,7 +1868,9 @@ impl DaemonManager {
 
             // The zm-infer daemon sleeps on GPU waits (blocking-sync) when idle, so
             // its CPU time barely advances and appears_hung would false-positive.
-            // Its liveness is covered by an app-level probe, not the CPU heuristic.
+            // Its gray-hang liveness is instead enforced by the daemon's OWN
+            // watchdog thread (exits if work is in flight with no completion), which
+            // check_daemons then restarts — so the CPU heuristic is skipped here.
             if id.starts_with("zm-infer") {
                 continue;
             }
@@ -2084,7 +2086,35 @@ impl DaemonManager {
         let socket_path = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
         let extra = vec!["--socket".to_string(), socket_path];
         // No stdin payload: the daemon takes its config from argv/env.
-        let _ = self.start_daemon_with_stdin(&id, &extra, None).await?;
+        //
+        // Don't swallow the result: start_daemon_with_stdin returns Ok(error
+        // response) (not Err) for executable-not-found / invalid-spec and creates
+        // no ManagedProcess entry, so check_daemons can never restart it. If the
+        // daemon truly isn't running, propagate Err so start_zmnext_worker aborts
+        // (the worker stays down and reconcile retries) rather than silently running
+        // the worker with detection broken fleet-wide.
+        let resp = self.start_daemon_with_stdin(&id, &extra, None).await?;
+        if !resp.success {
+            // Re-check: a concurrent start_zmnext_worker may have legitimately
+            // started it past the is_running() guard above ("already running").
+            let running = self
+                .processes
+                .read()
+                .await
+                .get(&id)
+                .map(|p| p.is_running())
+                .unwrap_or(false);
+            if !running {
+                error!(
+                    "shared-inference daemon {} failed to start: {}",
+                    id, resp.message
+                );
+                return Err(crate::error::AppError::InternalServerError(format!(
+                    "shared-inference daemon {id} did not start: {}",
+                    resp.message
+                )));
+            }
+        }
         Ok(())
     }
 
