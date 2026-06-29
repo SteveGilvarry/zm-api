@@ -107,6 +107,10 @@ pub struct DaemonManager {
     /// the watchdog for the capture heartbeat (#123). Loaded from `Config` at
     /// `startup`; `/dev/shm` until then.
     shm_dir: Arc<std::sync::RwLock<PathBuf>>,
+    /// Serializes shared-inference daemon spawns so concurrent worker starts
+    /// (reconcile + API) can't double-spawn it past start_daemon_with_stdin's
+    /// read-check -> spawn TOCTOU (M2; the daemon's flock is the other half).
+    infer_spawn_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DaemonManager {
@@ -127,6 +131,7 @@ impl DaemonManager {
             db: None,
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
+            infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -199,6 +204,7 @@ impl DaemonManager {
             db: Some(db),
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
+            infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -2071,6 +2077,10 @@ impl DaemonManager {
         if !si.enabled {
             return Ok(());
         }
+        // M2: serialize spawns. Held across the is_running check + spawn so two
+        // concurrent callers (reconcile + an API start) can't both pass the check
+        // and double-spawn the daemon (the daemon's flock is the other half).
+        let _spawn = self.infer_spawn_lock.lock().await;
         let id = zminfer_daemon_id(si.gpu_id);
         if self
             .processes
@@ -3524,8 +3534,13 @@ pub async fn kill_orphan_daemons() {
     // Everything this supervisor spawns (#118): the ZoneMinder daemons it
     // knows plus the zm-next workers. Derived, so it cannot drift from the
     // spawn list the way a hand-written copy did.
+    //
+    // NB: zm-infer is deliberately NOT here — a host-global `pkill -9 zm-infer`
+    // would kill a co-located zm-api instance's daemon. Its lifecycle is handled
+    // by PR_SET_PDEATHSIG (dies with this zm-api) + the daemon's own flock (M2),
+    // so there is no orphan to blanket-reap.
     let daemon_names: Vec<&str> = DaemonDefinition::commands()
-        .chain(["zm-core", "zm-infer"])
+        .chain(["zm-core"])
         .collect();
 
     for daemon in &daemon_names {
