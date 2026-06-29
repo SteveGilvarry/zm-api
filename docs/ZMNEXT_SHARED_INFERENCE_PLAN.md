@@ -283,11 +283,52 @@ The real O(N)→O(GPU) collapse. Ship **with** the hardening below in-scope:
 - A/B: tag some monitors `instance`, some `daemon`, from the same DB; compare
   RSS/VRAM/latency/drop-rate side by side.
 
-### Phase 2 — same-GPU zero-copy (optional, only if measured)
+### Phase 2 — same-GPU zero-copy — DEFERRED, measurement-gated (scoped 2026-06-29)
 
-Behind the same protocol: `cudaHostRegister` pinned slab or opportunistic CUDA-IPC
-for same-GPU pairs; and/or an async submit/result detect stage to densify batching
-if throughput (not memory) is the limiter. Only if PCIe bites (>30 fps × 30+ cams).
+**Verdict: DEFER, do not build now.** A scoping review (3 adversarial verdicts, all
+`worth_it: no`) found the original premise dead: detection is now **motion-gated in
+shipped code** (`detect_onnx.cpp` `run = m.active || sweep`, 2 s sweep floor), so the
+data plane is bursty and PCIe sits at ~5–20% even in the all-cameras-moving case (the
+"4.9 MB × fps × N saturates PCIe" argument no longer holds). And "zero-copy" is a
+misnomer: the daemon's contiguous-batch assembly copy into `d_batch_`
+(`detect_engine.cpp` `loop()`) is **structurally mandatory for the single batched Run
+and survives every design** — CUDA-IPC doesn't delete a copy, it only converts that
+one H2D into a ~30× faster D2D and drops the worker D2H + UDS bytes. Net prize:
+**~1.3–2.3 ms/inference latency on Gen3 (~1 ms Gen4), zero throughput, zero memory**,
+same-GPU only — bought by regressing the SPOF daemon's fault isolation (a worker
+crash mid-D2D faults the daemon → `_Exit` → all cameras on that GPU dark). Bad trade.
+
+**Cheap precondition (do as hardening, NOT Phase 2):** `cudaHostRegister` each side's
+*own* staging buffer + `cudaMemcpyAsync` into a double-buffered `d_batch_` — recovers
+~0.8 ms with no protocol change and no use-after-free hazard. Fold into the
+per-connection-streams hardening.
+
+**Instrument now** (ship regardless, ~30–60 LOC): in the daemon `loop()`, time the
+`d_batch_` H2D copy **separately** from `Run + sync` and emit **p99** H2D-fraction,
+mean batch fill `N` vs `maxBatch`, queue depth; time the worker SUBMIT→RESULT RTT in
+`remote_engine.cpp`; sample PCIe rx/tx out-of-band (`nvidia-smi dmon`/DCGM). Switch to
+CUDA events once async H2D lands.
+
+**Re-open Phase 2 only if ALL hold over a sustained busy window:** (T1) p99 daemon
+H2D-into-`d_batch_` > 20% of p99 batch latency *after pinning*; (T2) per-batch
+serialized H2D exceeds the `maxWaitUs` linger while mean fill `N` < `maxBatch` and
+queue depth > `N`; (T3) sustained aggregate PCIe rx+tx > 30% over 15 min; (T4)
+single physical GPU **and** PCIe Gen3 (Gen4 halves the saving; multi-GPU is
+structurally inapplicable — workers aren't GPU-placed, daemon masks its card via
+`CUDA_VISIBLE_DEVICES`).
+
+**If ever triggered:** same-GPU **CUDA-IPC by-reference SUBMIT** (opportunistic,
+negotiated via an additive REGISTER capability TLV + an `ipc_accepted` flag in
+REGISTER_ACK; SUBMIT sets the reserved `SubmitMeta` flag and carries `{slot_idx,
+event token}` instead of floats; daemon caches `cudaIpcOpenMemHandle` per epoch and
+runs the existing `cudaMemcpyDeviceToDevice` path). ~400–600 LOC, zm-next only.
+Non-negotiables: cache IPC handles (per-call open erases the saving); detect same-GPU
+by **UUID/PCI-bus-id not device index** (both see "index 0"); cross-context ordering
+via an IPC event; keep the RPC strictly synchronous (single-in-flight is the slot
+safety mechanism); inline-bytes SUBMIT stays the always-present negotiated default.
+Pinned-host slab is the second fallback tier for same-host/different-GPU (catchable
+SIGBUS vs silent device UAF). Async batch-densification is explicitly OUT (mutually
+exclusive with the synchronous-RPC safety, and the ceiling is GPU compute anyway).
 
 ## Open risks to resolve before Phase 1 coding
 
