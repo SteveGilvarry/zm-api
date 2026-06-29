@@ -298,16 +298,34 @@ one H2D into a ~30× faster D2D and drops the worker D2H + UDS bytes. Net prize:
 same-GPU only — bought by regressing the SPOF daemon's fault isolation (a worker
 crash mid-D2D faults the daemon → `_Exit` → all cameras on that GPU dark). Bad trade.
 
-**Cheap precondition (do as hardening, NOT Phase 2):** `cudaHostRegister` each side's
-*own* staging buffer + `cudaMemcpyAsync` into a double-buffered `d_batch_` — recovers
-~0.8 ms with no protocol change and no use-after-free hazard. Fold into the
-per-connection-streams hardening.
+**Cheap precondition — DONE (zm-next `fde326d`).** As-built differs from the original
+sketch (an adversarial design panel found safer options): the **daemon** uses a
+dedicated, fixed-size, page-aligned `cudaHostAlloc`'d per-connection RX buffer that
+`read_frame_into()` lands each SUBMIT into directly — this beats `cudaHostRegister`-ing
+the resizing receive vector, which would go stale/UAF on a realloc (the allow-list
+varies the payload size). The H2D copy stays a **synchronous** `cudaMemcpy` from pinned
+(full DMA bandwidth, ~2×); `cudaMemcpyAsync` + double-buffered `d_batch_` was rejected —
+it only helps if the single-threaded dispatcher is pipelined (a rewrite that adds SPOF
+crash surface and invalidates the cheap `steady_clock` instrumentation). The **worker**
+D2H staging is `cudaHostRegister`'d once (constant size → never reallocs). Pinning is
+optional everywhere: a failure clears the sticky error, logs once, and stays pageable —
+never a new fatal path on the SPOF daemon.
 
-**Instrument now** (ship regardless, ~30–60 LOC): in the daemon `loop()`, time the
-`d_batch_` H2D copy **separately** from `Run + sync` and emit **p99** H2D-fraction,
-mean batch fill `N` vs `maxBatch`, queue depth; time the worker SUBMIT→RESULT RTT in
-`remote_engine.cpp`; sample PCIe rx/tx out-of-band (`nvidia-smi dmon`/DCGM). Switch to
-CUDA events once async H2D lands.
+**Instrumentation — DONE (zm-next `fde326d`).** stderr-only (`ZM_INFER_PROFILE_EVERY` /
+`ZM_REMOTE_PROFILE_EVERY`); `PongStats` left untouched to avoid a wire change. The
+daemon `loop()` times the `d_batch_` H2D **separately** from `Run + sync` and emits the
+T1 figure (**p99** of H2D/(H2D+Run)) + batch fill `N` vs `maxBatch`, backlog, req/s, and
+`pinned=K/N` so the fraction is judged only on all-pinned windows. Accumulators are
+per-`InferenceEngine` members (NOT statics — `get()` can spawn up to `kMaxModels` loops);
+the emit goes through a bounded drop-on-full async logger thread so a wedged stderr can
+never stall the dispatcher into the watchdog. `remote_engine.cpp` times the worker
+SUBMIT→RESULT RTT. PCIe rx/tx stays out-of-band (`nvidia-smi dmon`/DCGM). Switch H2D
+timing to CUDA events only if the copy ever goes async.
+
+**First measurement (isolated smoke, yolo26n, batches to N=5, all-pinned): `h2d_frac_p99
+≈ 0.1–2%`** — an order of magnitude under the 20% T1 threshold, empirically confirming
+DEFER. (Steady-state fleet numbers from the live daemon will refine this; the mechanism
+and order of magnitude are verified.)
 
 **Re-open Phase 2 only if ALL hold over a sustained busy window:** (T1) p99 daemon
 H2D-into-`d_batch_` > 20% of p99 batch latency *after pinning*; (T2) per-batch
