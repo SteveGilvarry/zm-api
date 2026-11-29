@@ -1800,6 +1800,349 @@
         ]
       }
     },
+    "/api/v3/cron-jobs": {
+      "get": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "List scheduled tasks.",
+        "operationId": "list_cron_jobs",
+        "responses": {
+          "200": {
+            "description": "Scheduled tasks, by id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CronJobResponse"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "Add a scheduled task and rebuild the crontab.",
+        "description": "The schedule and command are checked as ZoneMinder checks them before they\nbecome a crontab line; a command outside `ZM_ALLOWED_COMMANDS` is refused\n(403). The task is saved even when the crontab cannot be written: `crontab`\nin the response says what happened.",
+        "operationId": "create_cron_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCronJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Saved, with the crontab outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJobSavedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a schedule or command this can run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Command not in ZM_ALLOWED_COMMANDS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
+    "/api/v3/cron-jobs/crontab": {
+      "post": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "Rebuild ZoneMinder's crontab block from the scheduled tasks and the\nscheduled monitor actions now, and report what it holds. The same rebuild\nevery change runs; useful after changing `ZM_ALLOWED_COMMANDS`, which\ndrops tasks it no longer allows, or to check why nothing runs.",
+        "operationId": "rebuild_crontab",
+        "responses": {
+          "200": {
+            "description": "The crontab outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrontabStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
+    "/api/v3/cron-jobs/{id}": {
+      "get": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "Get a scheduled task.",
+        "operationId": "get_cron_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cron job id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scheduled task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJobResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "Delete a scheduled task and rebuild the crontab; answers with the crontab\noutcome.",
+        "operationId": "delete_cron_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cron job id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted; the crontab outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrontabStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "CronJobs"
+        ],
+        "summary": "Change a scheduled task and rebuild the crontab.",
+        "operationId": "update_cron_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cron job id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCronJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved, with the crontab outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJobSavedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a schedule or command this can run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Command not in ZM_ALLOWED_COMMANDS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
     "/api/v3/daemons": {
       "get": {
         "tags": [
@@ -22546,6 +22889,12 @@
           "class_index"
         ],
         "properties": {
+          "aliases": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "class_index": {
             "type": "integer",
             "format": "int32",
@@ -24360,6 +24709,13 @@
           "class_index"
         ],
         "properties": {
+          "aliases": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Words cameras use for this class in ONVIF events, comma-separated\n(`PeopleDetect,Human`). An ONVIF alarm naming one is tagged with the\nclass on monitors with `onvif_event_tags` on."
+          },
           "class_index": {
             "type": "integer",
             "format": "int32",
@@ -25235,6 +25591,46 @@
           }
         }
       },
+      "CreateCronJobRequest": {
+        "type": "object",
+        "required": [
+          "schedule",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Run as ZoneMinder's web user through a shell, verbatim. One line; a `%`\nmust be written `\\%` (cron's escape). Must also pass\n`ZM_ALLOWED_COMMANDS` when that is set."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Defaults to true."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the command, cut to 64 characters, as ZoneMinder does."
+          },
+          "schedule": {
+            "type": "string",
+            "description": "Five-field cron spec (`0 3 * * *`): `*`, lists, ranges and steps, no\nnames."
+          },
+          "server_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Run on this server only; omitted or `null`, on every server.",
+            "minimum": 0
+          }
+        }
+      },
       "CreateDeviceRequest": {
         "type": "object",
         "required": [
@@ -25439,6 +25835,24 @@
               "null"
             ],
             "format": "int32",
+            "minimum": 0
+          },
+          "auto_tag": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Tag the events the filter matches with `auto_tag_id` (ZoneMinder\n1.39.55; done by `zmfilter.pl`).",
+            "minimum": 0
+          },
+          "auto_tag_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The tag `auto_tag` applies; must exist when `auto_tag` is on.",
             "minimum": 0
           },
           "auto_unarchive": {
@@ -25799,6 +26213,13 @@
               "string",
               "null"
             ]
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Five-field cron spec (`30 22 * * *`), required when `trigger_on` is\n`Schedule` and ignored otherwise. Standard fields with `*`, lists,\nranges and steps; no names."
           },
           "sequence": {
             "type": [
@@ -26393,6 +26814,14 @@
               }
             ]
           },
+          "go2rtc_disable_back_channel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Add `#backchannel=0` to the monitor's go2rtc RTSP sources (ZoneMinder\n1.39.45, default on): some cameras, Dahua in particular, stop recording\nor answering ONVIF while go2rtc holds the audio backchannel open."
+          },
           "go2rtc_enabled": {
             "type": [
               "integer",
@@ -26642,6 +27071,14 @@
               "null"
             ],
             "format": "int32"
+          },
+          "onvif_event_tags": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Tag ONVIF alarms with the object class the camera says it detected,\nmatched through `AI_Object_Classes.aliases` (ZoneMinder 1.39.57)."
           },
           "onvif_events_path": {
             "type": [
@@ -28004,6 +28441,13 @@
             "description": "Ignored: the count is taken from `coords`. Kept so existing clients\nthat send it still validate.",
             "minimum": 0
           },
+          "object_coords": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The box drawn round the smallest object that should alarm, as\n`x1,y1 x2,y2` in percent of the frame (like `coords`)."
+          },
           "overload_frames": {
             "type": [
               "integer",
@@ -28019,6 +28463,95 @@
           "units": {
             "type": "string",
             "description": "`Pixels` or `Percent`."
+          }
+        }
+      },
+      "CronJobResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "schedule",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null`: every server runs it.",
+            "minimum": 0
+          }
+        }
+      },
+      "CronJobSavedResponse": {
+        "type": "object",
+        "description": "A saved job and what became of the crontab: the row is saved whether or\nnot the crontab could be written, so a client can tell the operator.",
+        "required": [
+          "job",
+          "crontab"
+        ],
+        "properties": {
+          "crontab": {
+            "$ref": "#/components/schemas/CrontabStatus"
+          },
+          "job": {
+            "$ref": "#/components/schemas/CronJobResponse"
+          }
+        }
+      },
+      "CrontabState": {
+        "type": "string",
+        "description": "What [`rebuild`] did.",
+        "enum": [
+          "installed",
+          "skipped",
+          "failed"
+        ]
+      },
+      "CrontabStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lines in ZoneMinder's block, when installed."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was skipped or failed."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CrontabState"
           }
         }
       },
@@ -29545,6 +30078,8 @@
           "auto_move_to",
           "auto_copy",
           "auto_copy_to",
+          "auto_tag",
+          "auto_tag_id",
           "update_disk_space",
           "background",
           "concurrent",
@@ -29600,6 +30135,16 @@
           "auto_move_to": {
             "type": "integer",
             "format": "int32",
+            "minimum": 0
+          },
+          "auto_tag": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "auto_tag_id": {
+            "type": "integer",
+            "format": "int64",
             "minimum": 0
           },
           "auto_unarchive": {
@@ -30694,6 +31239,13 @@
             "format": "int32",
             "minimum": 0
           },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cron spec for `Schedule` actions; `null` for the others."
+          },
           "sequence": {
             "type": "integer",
             "format": "int32",
@@ -31060,6 +31612,7 @@
           "onvif_username",
           "onvif_options",
           "onvif_event_listener",
+          "onvif_event_tags",
           "use_amcrest_api",
           "device",
           "channel",
@@ -31074,6 +31627,7 @@
           "deinterlacing",
           "wall_clock_timestamps",
           "go2rtc_enabled",
+          "go2rtc_disable_back_channel",
           "stream_channel",
           "save_jpe_gs",
           "video_writer",
@@ -31378,6 +31932,10 @@
           "function": {
             "type": "string"
           },
+          "go2rtc_disable_back_channel": {
+            "type": "integer",
+            "format": "int32"
+          },
           "go2rtc_enabled": {
             "type": "integer",
             "format": "int32"
@@ -31565,6 +32123,10 @@
             ]
           },
           "onvif_event_listener": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "onvif_event_tags": {
             "type": "integer",
             "format": "int32"
           },
@@ -34479,7 +35041,8 @@
           "Config",
           "EventTag",
           "EventSummary",
-          "Event"
+          "Event",
+          "CronJob"
         ]
       },
       "RolePermissionResponse": {
@@ -35925,13 +36488,14 @@
       },
       "TriggerOn": {
         "type": "string",
-        "description": "When an action fires. zmc fires all but `Manual`, which a client runs\nwith `POST /monitors/{id}/actions/{action_id}/run`.",
+        "description": "When an action fires. zmc fires the event and alarm triggers; a client\nruns `Manual` with `POST /monitors/{id}/actions/{action_id}/run`; cron runs\n`Schedule` at `schedule` (ZoneMinder 1.39.42), from the web user's crontab.",
         "enum": [
           "EventStart",
           "EventEnd",
           "Alarm",
           "AlarmEnd",
-          "Manual"
+          "Manual",
+          "Schedule"
         ]
       },
       "TriggerX10Response": {
@@ -36099,6 +36663,13 @@
       "UpdateAiObjectClassRequest": {
         "type": "object",
         "properties": {
+          "aliases": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "See [`CreateAiObjectClassRequest::aliases`]; `null` clears them."
+          },
           "class_index": {
             "type": [
               "integer",
@@ -36981,6 +37552,45 @@
           }
         }
       },
+      "UpdateCronJobRequest": {
+        "type": "object",
+        "description": "Partial update: a field left out is unchanged.",
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null` makes it run on every server.",
+            "minimum": 0
+          }
+        }
+      },
       "UpdateDeviceRequest": {
         "type": "object",
         "properties": {
@@ -37130,6 +37740,24 @@
               "null"
             ],
             "format": "int32",
+            "minimum": 0
+          },
+          "auto_tag": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Tag the events the filter matches with `auto_tag_id` (ZoneMinder\n1.39.55; done by `zmfilter.pl`).",
+            "minimum": 0
+          },
+          "auto_tag_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The tag `auto_tag` applies; must exist when `auto_tag` is on.",
             "minimum": 0
           },
           "auto_unarchive": {
@@ -37418,6 +38046,13 @@
               "string",
               "null"
             ]
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "See [`CreateMonitorActionRequest::schedule`]; required when the action\nis, or becomes, `Schedule` and has none yet."
           },
           "sequence": {
             "type": [
@@ -37997,6 +38632,14 @@
               }
             ]
           },
+          "go2rtc_disable_back_channel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Add `#backchannel=0` to the monitor's go2rtc RTSP sources (ZoneMinder\n1.39.45, default on): some cameras, Dahua in particular, stop recording\nor answering ONVIF while go2rtc holds the audio backchannel open."
+          },
           "go2rtc_enabled": {
             "type": [
               "integer",
@@ -38249,6 +38892,14 @@
               "null"
             ],
             "format": "int32"
+          },
+          "onvif_event_tags": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "See [`CreateMonitorRequest::onvif_event_tags`]."
           },
           "onvif_events_path": {
             "type": [
@@ -39589,6 +40240,13 @@
               "null"
             ]
           },
+          "object_coords": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "See [`CreateZoneRequest::object_coords`]; `null` clears it."
+          },
           "overload_frames": {
             "type": [
               "integer",
@@ -40646,6 +41304,12 @@
             "format": "int32",
             "minimum": 0
           },
+          "object_coords": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "overload_frames": {
             "type": "integer",
             "format": "int32",
@@ -40683,6 +41347,10 @@
     {
       "name": "Controls",
       "description": "PTZ control configurations"
+    },
+    {
+      "name": "CronJobs",
+      "description": "Scheduled tasks: commands cron runs from ZoneMinder's block of the web user's crontab (ZoneMinder 1.39.43)"
     },
     {
       "name": "Daemons",

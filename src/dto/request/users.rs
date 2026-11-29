@@ -206,7 +206,8 @@ pub struct CreateUserRequest {
     pub phone: Option<String>,
     #[garde(skip)]
     pub enabled: Option<u8>,
-    #[garde(inner(length(chars, max = 8)), custom(file_name_part))]
+    // varchar(16) since ZoneMinder 1.39.56, so every web/lang name fits (`big5_big5`).
+    #[garde(inner(length(chars, max = 16)), custom(file_name_part))]
     pub language: Option<String>,
     #[garde(inner(length(chars, max = 64)), custom(file_name_part))]
     pub home_view: Option<String>,
@@ -240,7 +241,8 @@ pub struct UpdateUserRequest {
     pub name: Option<String>,
     #[garde(inner(length(chars, max = 64)))]
     pub phone: Option<String>,
-    #[garde(inner(length(chars, max = 8)), custom(file_name_part))]
+    // varchar(16) since ZoneMinder 1.39.56, so every web/lang name fits (`big5_big5`).
+    #[garde(inner(length(chars, max = 16)), custom(file_name_part))]
     pub language: Option<String>,
     #[garde(inner(length(chars, max = 64)), custom(file_name_part))]
     pub home_view: Option<String>,

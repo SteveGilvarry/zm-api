@@ -288,6 +288,11 @@ pub struct CreateMonitorRequest {
     #[garde(inner(range(min = -1, max = 1)))]
     pub onvif_event_listener: Option<i8>,
 
+    /// Tag ONVIF alarms with the object class the camera says it detected,
+    /// matched through `AI_Object_Classes.aliases` (ZoneMinder 1.39.57).
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub onvif_event_tags: Option<i8>,
+
     #[garde(inner(length(chars, max = 30)))]
     pub onvif_alarm_text: Option<String>,
 
@@ -621,6 +626,11 @@ pub struct CreateMonitorRequest {
     /// Serve the monitor through go2rtc.
     #[garde(inner(range(min = 0, max = 1)))]
     pub go2rtc_enabled: Option<i8>,
+    /// Add `#backchannel=0` to the monitor's go2rtc RTSP sources (ZoneMinder
+    /// 1.39.45, default on): some cameras, Dahua in particular, stop recording
+    /// or answering ONVIF while go2rtc holds the audio backchannel open.
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub go2rtc_disable_back_channel: Option<i8>,
     /// Stamp events with wall-clock rather than stream timestamps.
     #[garde(inner(range(min = 0, max = 1)))]
     pub wall_clock_timestamps: Option<i8>,
@@ -700,6 +710,7 @@ impl Default for CreateMonitorRequest {
             onvif_password: Some(String::new()),
             onvif_options: Some(String::new()),
             onvif_event_listener: Some(0),
+            onvif_event_tags: Some(0),
             onvif_alarm_text: None,
             use_amcrest_api: Some(0),
             device: Some(String::new()),
@@ -801,6 +812,7 @@ impl Default for CreateMonitorRequest {
             analysis_image: Some(AnalysisImage::FullColour),
             recording: Some(Recording::Always),
             go2rtc_enabled: None,
+            go2rtc_disable_back_channel: None,
             wall_clock_timestamps: None,
             default_player: None,
             encoder_hw_accel_name: None,
@@ -938,6 +950,10 @@ pub struct UpdateMonitorRequest {
 
     #[garde(range(min = -1, max = 1))]
     pub onvif_event_listener: Option<i8>,
+
+    /// See [`CreateMonitorRequest::onvif_event_tags`].
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub onvif_event_tags: Option<i8>,
 
     #[garde(inner(length(chars, max = 30)))]
     pub onvif_alarm_text: Option<String>,
@@ -1263,6 +1279,11 @@ pub struct UpdateMonitorRequest {
     /// Serve the monitor through go2rtc.
     #[garde(inner(range(min = 0, max = 1)))]
     pub go2rtc_enabled: Option<i8>,
+    /// Add `#backchannel=0` to the monitor's go2rtc RTSP sources (ZoneMinder
+    /// 1.39.45, default on): some cameras, Dahua in particular, stop recording
+    /// or answering ONVIF while go2rtc holds the audio backchannel open.
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub go2rtc_disable_back_channel: Option<i8>,
     /// Stamp events with wall-clock rather than stream timestamps.
     #[garde(inner(range(min = 0, max = 1)))]
     pub wall_clock_timestamps: Option<i8>,

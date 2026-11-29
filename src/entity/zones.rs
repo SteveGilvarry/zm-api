@@ -56,6 +56,8 @@ pub struct Model {
     pub overload_frames: u16,
     #[sea_orm(column_name = "ExtendAlarmFrames")]
     pub extend_alarm_frames: u16,
+    #[sea_orm(column_name = "ObjectCoords")]
+    pub object_coords: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -74,6 +74,7 @@ pub struct AiObjectClassResponse {
     pub class_name: String,
     pub class_index: u32,
     pub description: Option<String>,
+    pub aliases: Option<String>,
 }
 
 impl From<&crate::entity::ai_object_classes::Model> for AiObjectClassResponse {
@@ -84,6 +85,7 @@ impl From<&crate::entity::ai_object_classes::Model> for AiObjectClassResponse {
             class_name: m.class_name.clone(),
             class_index: m.class_index,
             description: m.description.clone(),
+            aliases: m.aliases.clone(),
         }
     }
 }

@@ -14,6 +14,7 @@ pub mod app_entity_impl;
 pub mod config;
 pub mod control_presets;
 pub mod controls;
+pub mod cron_jobs;
 pub mod devices;
 pub mod encoder_templates;
 pub mod event_data;

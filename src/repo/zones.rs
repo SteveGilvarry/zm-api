@@ -213,6 +213,9 @@ pub async fn update(
     if let Some(v) = req.extend_alarm_frames {
         z.extend_alarm_frames = v;
     }
+    if let Some(v) = req.object_coords.clone() {
+        z.object_coords = v;
+    }
     check_ranges(&z)?;
     if z == current {
         return Ok(Some(current));
@@ -241,6 +244,7 @@ pub async fn update(
     active.max_blobs = Set(z.max_blobs);
     active.overload_frames = Set(z.overload_frames);
     active.extend_alarm_frames = Set(z.extend_alarm_frames);
+    active.object_coords = Set(z.object_coords);
     Ok(Some(active.update(db).await?))
 }
 
@@ -289,6 +293,7 @@ pub async fn create_for_monitor(
         max_blobs: req.max_blobs,
         overload_frames: req.overload_frames.unwrap_or(0),
         extend_alarm_frames: req.extend_alarm_frames.unwrap_or(0),
+        object_coords: req.object_coords.clone(),
     };
     check_ranges(&model)?;
 
@@ -317,6 +322,7 @@ pub async fn create_for_monitor(
         max_blobs: Set(model.max_blobs),
         overload_frames: Set(model.overload_frames),
         extend_alarm_frames: Set(model.extend_alarm_frames),
+        object_coords: Set(model.object_coords),
     };
     Ok(active.insert(db).await?)
 }
@@ -353,6 +359,7 @@ mod tests {
             max_blobs: None,
             overload_frames: 0,
             extend_alarm_frames: 0,
+            object_coords: None,
         }
     }
 

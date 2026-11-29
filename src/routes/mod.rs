@@ -23,6 +23,7 @@ pub mod auth;
 pub mod configs; // Config management
 pub mod control_presets; // Control Presets
 pub mod controls; // Controls
+pub mod cron_jobs; // Scheduled tasks (CronJobs, ZoneMinder 1.39.43)
 pub mod daemon; // Daemon control
 pub mod devices; // Devices
 #[cfg(feature = "onvif-discovery")]
@@ -655,6 +656,11 @@ pub fn create_router_app(state: AppState) -> Router {
     );
 
     let config_routes = protect(configs::add_config_routes(Router::new()), Feature::System);
+    // A cron job runs its command as the web user: System, as ZoneMinder gates it.
+    let cron_job_routes = protect(
+        cron_jobs::add_cron_job_routes(Router::new()),
+        Feature::System,
+    );
     let log_routes = protect(logs::add_log_routes(Router::new()), Feature::System);
     // AI object-detection registry: admin-tier, matching ZoneMinder's own
     // System-gated Options UI for these tables.
@@ -757,6 +763,7 @@ pub fn create_router_app(state: AppState) -> Router {
         .merge(monitors_routes)
         .merge(events_routes)
         .merge(config_routes)
+        .merge(cron_job_routes)
         .merge(zone_routes)
         .merge(filter_routes)
         .merge(user_routes)

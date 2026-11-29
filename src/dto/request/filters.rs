@@ -85,6 +85,13 @@ pub struct CreateFilterRequest {
     pub auto_copy: Option<u8>,
     #[garde(skip)]
     pub auto_copy_to: Option<u16>,
+    /// Tag the events the filter matches with `auto_tag_id` (ZoneMinder
+    /// 1.39.55; done by `zmfilter.pl`).
+    #[garde(skip)]
+    pub auto_tag: Option<u8>,
+    /// The tag `auto_tag` applies; must exist when `auto_tag` is on.
+    #[garde(skip)]
+    pub auto_tag_id: Option<u64>,
     #[garde(skip)]
     pub update_disk_space: Option<u8>,
     #[garde(skip)]
@@ -148,6 +155,13 @@ pub struct UpdateFilterRequest {
     pub auto_copy: Option<u8>,
     #[garde(skip)]
     pub auto_copy_to: Option<u16>,
+    /// Tag the events the filter matches with `auto_tag_id` (ZoneMinder
+    /// 1.39.55; done by `zmfilter.pl`).
+    #[garde(skip)]
+    pub auto_tag: Option<u8>,
+    /// The tag `auto_tag` applies; must exist when `auto_tag` is on.
+    #[garde(skip)]
+    pub auto_tag_id: Option<u64>,
     #[garde(skip)]
     pub update_disk_space: Option<u8>,
     #[garde(skip)]

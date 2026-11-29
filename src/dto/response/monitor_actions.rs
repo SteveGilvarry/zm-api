@@ -12,6 +12,8 @@ pub struct MonitorActionResponse {
     pub monitor_id: u32,
     /// `null` for a value this build doesn't know (a newer ZoneMinder).
     pub trigger_on: Option<TriggerOn>,
+    /// The cron spec for `Schedule` actions; `null` for the others.
+    pub schedule: Option<String>,
     pub action_type: Option<ActionType>,
     pub target_monitor_id: u32,
     pub audio_file: Option<u32>,
@@ -26,6 +28,7 @@ impl From<&Model> for MonitorActionResponse {
             id: m.id,
             monitor_id: m.monitor_id,
             trigger_on: TriggerOn::parse(&m.trigger_on),
+            schedule: Some(m.schedule.clone()).filter(|s| !s.is_empty()),
             action_type: ActionType::parse(&m.action_type),
             target_monitor_id: m.target_monitor_id,
             audio_file: m.audio_file,

@@ -10,6 +10,24 @@ recognisable path forward.
 
 ### Added
 
+- **Scheduled tasks and scheduled monitor actions, run by cron as
+  ZoneMinder 1.39.42/43 runs them.** `/api/v3/cron-jobs` (CRUD, System View to
+  read and System Edit to change) manages `CronJobs`, and monitor actions take
+  `trigger_on: "Schedule"` with a five-field `schedule`. Every change rebuilds
+  ZoneMinder's block of the web user's crontab, a port of ZoneMinder's
+  `CronTab.php`: schedules and commands are checked the same way, commands
+  outside `ZM_ALLOWED_COMMANDS` are refused (403), and lines outside the block
+  are left alone. The block is only written when zm-api runs as `ZM_WEB_USER`;
+  otherwise the rebuild is skipped with a warning, because a second account's
+  crontab would run every item twice. Create and update answer with the
+  crontab outcome; `POST /api/v3/cron-jobs/crontab` rebuilds on demand.
+  Deleting a monitor with scheduled actions rebuilds it too.
+- **The other ZoneMinder 1.39.45-57 columns in the API.** Monitors gain
+  `go2rtc_disable_back_channel` and `onvif_event_tags`, zones `object_coords`
+  (checked as ZoneMinder's zone editor checks it), filters `auto_tag` and
+  `auto_tag_id` (the tag must exist; a tagging filter needs Edit on every
+  monitor like the other automatic actions), AI object classes `aliases`, and
+  `language` accepts up to 16 characters.
 - **The schema follows ZoneMinder to 1.39.57.** Thirteen more upstream
   updates (1.39.42-46, 49, 51-57) are mirrored as migrations and vendored
   into the raw chain for `migrator bridge`, with `zm_create.sql.in`,

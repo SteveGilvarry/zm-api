@@ -15,6 +15,10 @@ pub struct Model {
     pub class_index: u32,
     #[sea_orm(column_name = "Description", column_type = "Text", nullable)]
     pub description: Option<String>,
+    /// Comma-separated words cameras use for this class in ONVIF events
+    /// (1.39.57).
+    #[sea_orm(column_name = "Aliases", column_type = "Text", nullable)]
+    pub aliases: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

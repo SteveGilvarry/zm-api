@@ -1,4 +1,5 @@
-//! `SeaORM` Entity for ZoneMinder 1.39.30's `MonitorActions`: what a monitor
+//! `SeaORM` Entity for ZoneMinder 1.39.30's `MonitorActions` (with 1.39.42's
+//! `Schedule`): what a monitor
 //! does to another monitor's device on a trigger. Curated by hand to match
 //! `zm_create.sql.in`; the two enum columns are read as strings and typed in
 //! the DTOs.
@@ -14,6 +15,9 @@ pub struct Model {
     pub monitor_id: u32,
     #[sea_orm(column_name = "TriggerOn")]
     pub trigger_on: String,
+    /// Five-field cron spec, used when `trigger_on` is `Schedule` (1.39.42).
+    #[sea_orm(column_name = "Schedule")]
+    pub schedule: String,
     #[sea_orm(column_name = "ActionType")]
     pub action_type: String,
     #[sea_orm(column_name = "TargetMonitorId")]

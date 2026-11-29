@@ -3,7 +3,9 @@
 //!
 //! An action type is only stored when the target's control can perform it.
 //! zmc reads the list at start, so a change restarts the monitor's daemons,
-//! as ZoneMinder's monitor editor does.
+//! as ZoneMinder's monitor editor does. `Schedule` actions (1.39.42) are run
+//! by cron instead, so a change to one rebuilds the crontab
+//! ([`crate::service::crontab`]).
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, NotSet, QueryFilter, QueryOrder, Set};
 
@@ -107,6 +109,27 @@ async fn check_target(
     Ok(())
 }
 
+/// The schedule to store: validated when the action is `Schedule` (the
+/// request's, else the row's), empty otherwise, as ZoneMinder stores it.
+fn resolve_schedule(
+    trigger: TriggerOn,
+    requested: Option<&str>,
+    existing: &str,
+) -> AppResult<String> {
+    if trigger != TriggerOn::Schedule {
+        return Ok(String::new());
+    }
+    let spec = requested.unwrap_or(existing).trim();
+    if crate::service::crontab::schedule_is_valid(spec) {
+        Ok(spec.to_string())
+    } else {
+        Err(AppError::BadRequestError(format!(
+            "schedule {spec:?} is not a five-field cron spec this can run \
+             (minute hour day-of-month month day-of-week; *, lists, ranges, steps)"
+        )))
+    }
+}
+
 /// zmc reads its action list at start.
 async fn restart(state: &AppState, monitor: &monitors::Model) {
     if monitor_daemons::should_run(monitor) {
@@ -152,14 +175,13 @@ pub async fn create(
         req.audio_file,
     )
     .await?;
+    let trigger = req.trigger_on.unwrap_or(TriggerOn::EventStart);
+    let schedule = resolve_schedule(trigger, req.schedule.as_deref(), "")?;
     let am = monitor_actions::ActiveModel {
         id: NotSet,
         monitor_id: Set(monitor_id),
-        trigger_on: Set(req
-            .trigger_on
-            .unwrap_or(TriggerOn::EventStart)
-            .as_str()
-            .into()),
+        trigger_on: Set(trigger.as_str().into()),
+        schedule: Set(schedule),
         action_type: Set(req.action_type.as_str().into()),
         target_monitor_id: Set(req.target_monitor_id),
         audio_file: Set(req.audio_file),
@@ -169,6 +191,9 @@ pub async fn create(
     };
     let saved = am.insert(state.db()).await?;
     restart(state, &monitor).await;
+    if trigger == TriggerOn::Schedule {
+        crate::service::crontab::rebuild(state).await;
+    }
     Ok(MonitorActionResponse::from(&saved))
 }
 
@@ -190,8 +215,19 @@ pub async fn update(
     };
     let audio_file = req.audio_file.unwrap_or(row.audio_file);
     check_target(state, scope, target, action, audio_file).await?;
+    let was_scheduled = row.trigger_on == TriggerOn::Schedule.as_str();
+    let trigger = match req.trigger_on {
+        Some(t) => Some(t),
+        None => TriggerOn::parse(&row.trigger_on),
+    };
+    // A trigger this build doesn't know keeps its stored schedule untouched.
+    let schedule = match trigger {
+        Some(t) => resolve_schedule(t, req.schedule.as_deref(), &row.schedule)?,
+        None => row.schedule.clone(),
+    };
 
     let mut am: monitor_actions::ActiveModel = row.into();
+    am.schedule = Set(schedule);
     am.target_monitor_id = Set(target);
     am.action_type = Set(action.as_str().into());
     am.audio_file = Set(audio_file);
@@ -209,11 +245,17 @@ pub async fn update(
     }
     let saved = am.update(state.db()).await?;
     restart(state, &monitor).await;
+    if was_scheduled || trigger == Some(TriggerOn::Schedule) {
+        crate::service::crontab::rebuild(state).await;
+    }
     Ok(MonitorActionResponse::from(&saved))
 }
 
 pub async fn delete(state: &AppState, monitor_id: u32, action_id: u32) -> AppResult<()> {
     let monitor = live_monitor(state, monitor_id).await?;
+    let was_scheduled = find_action(state, monitor_id, action_id)
+        .await
+        .is_ok_and(|a| a.trigger_on == TriggerOn::Schedule.as_str());
     let res = monitor_actions::Entity::delete_many()
         .filter(monitor_actions::Column::Id.eq(action_id))
         .filter(monitor_actions::Column::MonitorId.eq(monitor_id))
@@ -223,6 +265,9 @@ pub async fn delete(state: &AppState, monitor_id: u32, action_id: u32) -> AppRes
         return Err(action_not_found(action_id));
     }
     restart(state, &monitor).await;
+    if was_scheduled {
+        crate::service::crontab::rebuild(state).await;
+    }
     Ok(())
 }
 
