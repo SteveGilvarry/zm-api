@@ -1874,9 +1874,10 @@ impl DaemonManager {
 
             // The zm-infer daemon sleeps on GPU waits (blocking-sync) when idle, so
             // its CPU time barely advances and appears_hung would false-positive.
-            // Its gray-hang liveness is instead enforced by the daemon's OWN
-            // watchdog thread (exits if work is in flight with no completion), which
-            // check_daemons then restarts — so the CPU heuristic is skipped here.
+            // Its gray-hang liveness is instead enforced by the daemon's own
+            // watchdog (it exits when inference has been in flight for
+            // --watchdog-sec with none finishing), which check_daemons then
+            // restarts — so the CPU heuristic is skipped here.
             if id.starts_with("zm-infer") {
                 continue;
             }
@@ -3539,9 +3540,7 @@ pub async fn kill_orphan_daemons() {
     // would kill a co-located zm-api instance's daemon. Its lifecycle is handled
     // by PR_SET_PDEATHSIG (dies with this zm-api) + the daemon's own flock (M2),
     // so there is no orphan to blanket-reap.
-    let daemon_names: Vec<&str> = DaemonDefinition::commands()
-        .chain(["zm-core"])
-        .collect();
+    let daemon_names: Vec<&str> = DaemonDefinition::commands().chain(["zm-core"]).collect();
 
     for daemon in &daemon_names {
         // Match the program name as a whole word of the full command line:

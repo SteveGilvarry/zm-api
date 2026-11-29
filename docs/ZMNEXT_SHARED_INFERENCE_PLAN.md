@@ -298,37 +298,41 @@ one H2D into a ~30× faster D2D and drops the worker D2H + UDS bytes. Net prize:
 same-GPU only — bought by regressing the SPOF daemon's fault isolation (a worker
 crash mid-D2D faults the daemon → `_Exit` → all cameras on that GPU dark). Bad trade.
 
-**Cheap precondition — DONE (zm-next `fde326d`).** As-built differs from the original
-sketch (an adversarial design panel found safer options): the **daemon** uses a
-dedicated, fixed-size, page-aligned `cudaHostAlloc`'d per-connection RX buffer that
-`read_frame_into()` lands each SUBMIT into directly — this beats `cudaHostRegister`-ing
-the resizing receive vector, which would go stale/UAF on a realloc (the allow-list
-varies the payload size). The H2D copy stays a **synchronous** `cudaMemcpy` from pinned
-(full DMA bandwidth, ~2×); `cudaMemcpyAsync` + double-buffered `d_batch_` was rejected —
-it only helps if the single-threaded dispatcher is pipelined (a rewrite that adds SPOF
-crash surface and invalidates the cheap `steady_clock` instrumentation). The **worker**
-D2H staging is `cudaHostRegister`'d once (constant size → never reallocs). Pinning is
-optional everywhere: a failure clears the sticky error, logs once, and stays pageable —
-never a new fatal path on the SPOF daemon.
+**Cheap precondition — DONE (zm-next `e9611e8`, 2026-11-29).** Each daemon session
+gets one receive buffer, allocated with `cudaHostAlloc` at registration and sized for
+the largest legal submit at its net (tensor + `SubmitHead` + a full 4096-entry allow
+list), so it never reallocates and can't go stale under a registration. Submits are
+read straight into it and handed to `InferenceEngine::infer_host()`, which copies the
+tensor into `d_batch_` with a **synchronous** `cudaMemcpy` from pinned memory (DMA).
+That also removed the daemon's old path (a second host copy, then a per-thread device
+staging buffer, then a device-to-device copy). `cudaMemcpyAsync` with a double-buffered
+`d_batch_` stays rejected: it only pays if the single dispatcher is pipelined, a
+rewrite that adds crash surface to the daemon. The worker's device-to-host staging was
+already pinned (`cudaMallocHost`, constant size). Pinning is optional: when
+`cudaHostAlloc` fails the daemon logs once and reads into pageable memory.
 
-**Instrumentation — DONE (zm-next `fde326d`).** stderr-only (`ZM_INFER_PROFILE_EVERY` /
-`ZM_REMOTE_PROFILE_EVERY`); `PongStats` left untouched to avoid a wire change. The
-daemon `loop()` times the `d_batch_` H2D **separately** from `Run + sync` and emits the
-T1 figure (**p99** of H2D/(H2D+Run)) + batch fill `N` vs `maxBatch`, backlog, req/s, and
-`pinned=K/N` so the fraction is judged only on all-pinned windows. Accumulators are
-per-`InferenceEngine` members (NOT statics — `get()` can spawn up to `kMaxModels` loops);
-the emit goes through a bounded drop-on-full async logger thread so a wedged stderr can
-never stall the dispatcher into the watchdog. `remote_engine.cpp` times the worker
-SUBMIT→RESULT RTT. PCIe rx/tx stays out-of-band (`nvidia-smi dmon`/DCGM). Switch H2D
-timing to CUDA events only if the copy ever goes async.
+**Instrumentation — DONE (zm-next `e9611e8`).** stderr only. The engine times the
+copy into `d_batch_` apart from `Run + sync` and, every `ZM_INFER_PROFILE_EVERY`
+batches (default 256, 0 off), prints copy and Run time, the T1 figure
+`copy_frac_p99` (p99 of copy / (copy + Run)), batch fill against `maxBatch`, backlog,
+req/s and how many tensors came from host memory. Accumulators are per-engine members
+(each engine runs its own dispatcher), and lines go through a bounded drop-on-full
+writer thread, so a stderr nobody drains can't stall the dispatcher into the daemon's
+watchdog. The worker's `RemoteInferClient` prints its submit→result round trip every
+`ZM_REMOTE_PROFILE_EVERY` answers (default 128). The Pong message is unchanged apart
+from `inflight` and `completed`. PCIe rx/tx stays out of band (`nvidia-smi dmon`/DCGM).
+Switch copy timing to CUDA events only if the copy ever goes async.
 
-**First measurement (isolated smoke, yolo26n, batches to N=5, all-pinned): `h2d_frac_p99
-≈ 0.1–2%`** — an order of magnitude under the 20% T1 threshold, empirically confirming
-DEFER. (Steady-state fleet numbers from the live daemon will refine this; the mechanism
-and order of magnitude are verified.)
+**Measurements (zm-next `docs/Performance.md`, 2026-11-29, 5070 Ti, yolo26n 640).**
+The June smoke test on the earlier implementation read `h2d_frac_p99 ≈ 0.1–2%`. On the
+ported daemon, 6 clients submitting back to back (a saturating synthetic load, batches
+of 6 of 8, ~620 req/s) give `copy_frac_p99` 0.24: the copy is ~1.0 ms against ~5 ms of
+Run. That crosses T1 alone, but only under a load no fleet sustains, and T2–T4 below
+must hold too, so DEFER stands until a real busy window says otherwise. Pinning cut the
+same load's round trip from 42 to 9.7 ms (p50) and 100 to 47 ms (p99).
 
 **Re-open Phase 2 only if ALL hold over a sustained busy window:** (T1) p99 daemon
-H2D-into-`d_batch_` > 20% of p99 batch latency *after pinning*; (T2) per-batch
+copy into `d_batch_` > 20% of p99 batch latency *after pinning* (`copy_frac_p99`); (T2) per-batch
 serialized H2D exceeds the `maxWaitUs` linger while mean fill `N` < `maxBatch` and
 queue depth > `N`; (T3) sustained aggregate PCIe rx+tx > 30% over 15 min; (T4)
 single physical GPU **and** PCIe Gen3 (Gen4 halves the saving; multi-GPU is
@@ -336,9 +340,8 @@ structurally inapplicable — workers aren't GPU-placed, daemon masks its card v
 `CUDA_VISIBLE_DEVICES`).
 
 **If ever triggered:** same-GPU **CUDA-IPC by-reference SUBMIT** (opportunistic,
-negotiated via an additive REGISTER capability TLV + an `ipc_accepted` flag in
-REGISTER_ACK; SUBMIT sets the reserved `SubmitMeta` flag and carries `{slot_idx,
-event token}` instead of floats; daemon caches `cudaIpcOpenMemHandle` per epoch and
+negotiated via an additive field in the Register / RegisterAck JSON and a new
+submit message carrying `{slot_idx, event token}` instead of floats; daemon caches `cudaIpcOpenMemHandle` per epoch and
 runs the existing `cudaMemcpyDeviceToDevice` path). ~400–600 LOC, zm-next only.
 Non-negotiables: cache IPC handles (per-call open erases the saving); detect same-GPU
 by **UUID/PCI-bus-id not device index** (both see "index 0"); cross-context ordering
