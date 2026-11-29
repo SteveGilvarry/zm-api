@@ -10,6 +10,21 @@ recognisable path forward.
 
 ### Added
 
+- **The schema follows ZoneMinder to 1.39.57.** Thirteen more upstream
+  updates (1.39.42-46, 49, 51-57) are mirrored as migrations and vendored
+  into the raw chain for `migrator bridge`, with `zm_create.sql.in`,
+  `controls.sql`, `AI_Models.sql` and the new `camera_classes.sql` taken from
+  ZoneMinder `fc2bb717f`. New schema: `MonitorActions.Schedule` and a
+  `Schedule` trigger, the `CronJobs` table, `Monitors.Go2RTCDisableBackChannel`
+  and `ONVIF_Event_Tags`, `Zones.ObjectCoords`, `Filters.AutoTag` and
+  `AutoTagId`, `AI_Object_Classes.Aliases` with the `Camera` dataset, and
+  `Users.Language` widened to 16. `Tags.Name` becomes `utf8mb4_bin` on MySQL,
+  so tags outside latin1 can be stored. Upgrading also does what upstream's
+  updates do to data: the HeroSpeed L5TW/L5BW controls are added, the stock
+  "Update DiskSpace" filter is removed, and the Axis, Vivotek, ACTi, Foscam,
+  Loftek and SunEyes presets are corrected. The API does not expose the new
+  columns yet; that follows separately.
+
 - **Streams across servers** (multi-server installs). The WebRTC signalling
   WebSocket (`/api/v3/live/{id}/webrtc/ws`) for another server's monitor is
   relayed: this server checks the caller, connects to the owning server, then

@@ -5,7 +5,7 @@
 /// ZM_VERSION of the vendored schema snapshot: the version whose
 /// schema equals the baseline migration. The bridge records this in
 /// ZM_DYN_DB_VERSION / ZM_DYN_CURR_VERSION after stamping.
-pub(crate) const CUTOVER_ZM_VERSION: &str = "1.39.41";
+pub(crate) const CUTOVER_ZM_VERSION: &str = "1.39.57";
 
 /// (version, sql) in ascending version order.
 pub(super) const CHAIN: &[(&str, &str)] = &[
@@ -628,5 +628,57 @@ pub(super) const CHAIN: &[(&str, &str)] = &[
     (
         "1.39.41",
         include_str!("../../../db/legacy/zm_update-1.39.41.sql"),
+    ),
+    (
+        "1.39.42",
+        include_str!("../../../db/legacy/zm_update-1.39.42.sql"),
+    ),
+    (
+        "1.39.43",
+        include_str!("../../../db/legacy/zm_update-1.39.43.sql"),
+    ),
+    (
+        "1.39.44",
+        include_str!("../../../db/legacy/zm_update-1.39.44.sql"),
+    ),
+    (
+        "1.39.45",
+        include_str!("../../../db/legacy/zm_update-1.39.45.sql"),
+    ),
+    (
+        "1.39.46",
+        include_str!("../../../db/legacy/zm_update-1.39.46.sql"),
+    ),
+    (
+        "1.39.49",
+        include_str!("../../../db/legacy/zm_update-1.39.49.sql"),
+    ),
+    (
+        "1.39.51",
+        include_str!("../../../db/legacy/zm_update-1.39.51.sql"),
+    ),
+    (
+        "1.39.52",
+        include_str!("../../../db/legacy/zm_update-1.39.52.sql"),
+    ),
+    (
+        "1.39.53",
+        include_str!("../../../db/legacy/zm_update-1.39.53.sql"),
+    ),
+    (
+        "1.39.54",
+        include_str!("../../../db/legacy/zm_update-1.39.54.sql"),
+    ),
+    (
+        "1.39.55",
+        include_str!("../../../db/legacy/zm_update-1.39.55.sql"),
+    ),
+    (
+        "1.39.56",
+        include_str!("../../../db/legacy/zm_update-1.39.56.sql"),
+    ),
+    (
+        "1.39.57",
+        include_str!("../../../db/legacy/zm_update-1.39.57.sql"),
     ),
 ];

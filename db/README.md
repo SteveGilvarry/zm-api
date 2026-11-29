@@ -18,6 +18,7 @@ resolve those directives by inlining these files when building the test schema.
 | `controls.sql` | `Controls` (PTZ/control capability) seed rows — moved out of `zm_create.sql.in` upstream at 1.39.3x |
 | `AI_Models.sql` | AI detection tables (`AI_Datasets`, `AI_Models`, `AI_Object_Classes`, `AI_Detection_Settings`, `AI_Detections`) |
 | `coco_dataset.sql` | COCO object-class seed data |
+| `camera_classes.sql` | The `Camera` dataset (classes cameras detect themselves, for ONVIF event tags) and starter `Aliases` |
 
 `zm_config.sql` is generated, not vendored: `scripts/generate-zm-config.sh` runs
 ZoneMinder's own `zmconfgen.pl` over its `ConfigData.pm` and keeps the `Config`
