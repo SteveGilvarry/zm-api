@@ -504,9 +504,12 @@ impl AppState {
 
             crate::daemon::onvif_event_listener::spawn_monitor_event_listener(
                 self.clone(),
-                m.id,
-                m.name.clone(),
-                alarm_cause,
+                crate::daemon::onvif_event_listener::ListenedMonitor {
+                    id: m.id,
+                    name: m.name.clone(),
+                    alarm_cause,
+                    onvif_event_tags: m.onvif_event_tags != 0,
+                },
                 client,
                 manager.clone(),
                 crate::daemon::onvif_event_listener::OnvifEventListenerConfig::default(),

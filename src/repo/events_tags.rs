@@ -85,3 +85,55 @@ pub async fn delete_by_composite_id(
         .await?;
     Ok(res.rows_affected > 0)
 }
+
+/// Link the tag called `name` to `event_id`, creating the tag when it is new,
+/// as zmc's `Event::AddTag` does for ONVIF and detection tags. The name is cut
+/// to the 64 characters `Tags.Name` holds; a link that already exists is left
+/// as it is. Returns the tag's id, or `None` for an empty name.
+pub async fn tag_event_by_name(
+    db: &DatabaseConnection,
+    event_id: u64,
+    name: &str,
+    assigned: Timestamp,
+) -> AppResult<Option<u64>> {
+    let name: String = name.trim().chars().take(64).collect();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let tag = match crate::repo::tags::find_by_name(db, &name).await? {
+        Some(tag) => tag,
+        None => {
+            let created = crate::entity::tags::ActiveModel {
+                name: Set(name.clone()),
+                create_date: Set(Some(crate::util::utc_to_timestamp(Timestamp::now()))),
+                ..Default::default()
+            }
+            .insert(db)
+            .await;
+            match created {
+                Ok(tag) => tag,
+                // Another writer (a second listener, zmc) created it first.
+                Err(e) => crate::repo::tags::find_by_name(db, &name)
+                    .await?
+                    .ok_or(crate::error::AppError::DatabaseError(e))?,
+            }
+        }
+    };
+    if find_by_composite_id(db, tag.id, event_id).await?.is_none() {
+        let linked = ActiveModel {
+            tag_id: Set(tag.id),
+            event_id: Set(event_id),
+            assigned_date: Set(Some(crate::util::utc_to_timestamp(assigned))),
+            assigned_by: Set(None),
+        }
+        .insert(db)
+        .await;
+        // A link made in between (zmc tags the same events) is not an error.
+        if let Err(e) = linked {
+            if find_by_composite_id(db, tag.id, event_id).await?.is_none() {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(Some(tag.id))
+}
