@@ -135,7 +135,16 @@ jobs:
       # leak regardless of age — hence `--max-age-secs 0`.
       - name: Check for leaked fixture rows
         if: always()
-        run: cargo run --locked --all-features --bin fixture-doctor -- --max-age-secs 0
+        # The test build already linked fixture-doctor (Cargo builds bin targets
+        # for the integration tests). `cargo run` would rebuild ~70 crates: without
+        # dev-dependencies the shared dependencies resolve to other features.
+        # Fall back to it only if the test build didn't get that far.
+        run: |
+          if [ -x target/debug/fixture-doctor ]; then
+            target/debug/fixture-doctor --max-age-secs 0
+          else
+            cargo run --locked --all-features --bin fixture-doctor -- --max-age-secs 0
+          fi
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
 
