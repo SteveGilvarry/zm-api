@@ -14,7 +14,9 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use rust_decimal::prelude::*;
 use sea_orm::ActiveValue::{NotSet, Set};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, TransactionTrait,
+};
 use tracing::info;
 
 fn monitor_not_found(id: u32) -> AppError {
@@ -897,8 +899,12 @@ pub async fn update(
     Ok(MonitorResponse::from(updated_monitor))
 }
 
-pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResult<()> {
-    info!("Deleting monitor with ID: {id}.");
+/// `DELETE /monitors/{id}`. Marks the monitor deleted, as ZoneMinder's
+/// `Monitor::delete()` does: its daemons stop and the row and its events
+/// stay, so `PATCH` with `deleted: false` brings it back. With `purge` the
+/// row itself goes; the events are left for the audit to clear (#318).
+pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope, purge: bool) -> AppResult<()> {
+    info!("Deleting monitor with ID: {id} (purge: {purge}).");
     ensure_visible(scope, id, Level::Edit)?;
     let monitor = repo::monitors::find_by_id(state.db(), id)
         .await?
@@ -912,7 +918,13 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResul
     // vanished crash-looped forever (#76). Reconcile also catches this.
     crate::service::monitor_daemons::deleting(state, &monitor).await;
     let scheduled = scheduled_actions_involving(state, id).await?;
-    repo::monitors::delete(state.db(), monitor).await?;
+    if purge {
+        repo::monitors::delete(state.db(), monitor).await?;
+    } else if monitor.deleted == 0 {
+        let mut row = monitor.into_active_model();
+        row.deleted = Set(1);
+        repo::monitors::update(state.db(), row).await?;
+    }
     // A scheduled action driving or owned by a deleted monitor has nothing
     // left to drive, so its crontab line goes, as ZoneMinder's
     // Monitor::delete() rebuilds the crontab.

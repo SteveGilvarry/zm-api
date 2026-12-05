@@ -1806,6 +1806,7 @@ impl DaemonManager {
         // one left a zmc crash-looping on a missing row forever (#76).
         let live: std::collections::HashSet<u32> = monitor_list.iter().map(|m| m.id).collect();
         stopped += self.stop_daemons_for_absent_monitors(&live).await;
+        self.forget_idle_daemons_of_absent_monitors(&live).await;
 
         if started > 0 || stopped > 0 {
             info!(
@@ -2754,6 +2755,22 @@ impl DaemonManager {
             }
         }
         stale.len()
+    }
+
+    /// Drop the entries of daemons that have stopped and whose monitor is
+    /// gone, so `/system/status` stops listing them (#319). Returns how many
+    /// went. An entry still stopping stays until its process has exited.
+    pub async fn forget_idle_daemons_of_absent_monitors(
+        &self,
+        live: &std::collections::HashSet<u32>,
+    ) -> usize {
+        let mut processes = self.processes.write().await;
+        let before = processes.len();
+        processes.retain(|_, p| {
+            let idle = matches!(p.state, ProcessState::Stopped | ProcessState::Failed);
+            !(idle && p.monitor_id.is_some_and(|m| !live.contains(&m)))
+        });
+        before - processes.len()
     }
 
     /// Get status of a specific monitor's daemons.
@@ -4384,6 +4401,33 @@ mod tests {
         assert_eq!(processes["zmc -m 9"].state, ProcessState::Stopped);
         assert!(!processes["zmc -m 9"].auto_restart);
         assert_eq!(processes["zmc -m 7"].state, ProcessState::Running);
+    }
+
+    /// #319: a stopped daemon whose monitor is gone leaves the list. One still
+    /// stopping stays, as does a stopped daemon of a monitor that exists.
+    #[tokio::test]
+    async fn stopped_daemons_of_absent_monitors_are_forgotten() {
+        let manager = DaemonManager::new(DaemonConfig::default(), None);
+        for (m, state) in [
+            (7, ProcessState::Stopped),
+            (8, ProcessState::Stopping),
+            (9, ProcessState::Stopped),
+            (10, ProcessState::Failed),
+        ] {
+            let mut p = ManagedProcess::for_monitor(m, None);
+            p.set_state(state);
+            manager.register_daemon(p).await;
+        }
+
+        let live: std::collections::HashSet<u32> = [7].into_iter().collect();
+        assert_eq!(
+            manager.forget_idle_daemons_of_absent_monitors(&live).await,
+            2
+        );
+
+        let mut left = manager.list_daemon_ids().await;
+        left.sort();
+        assert_eq!(left, ["zmc -m 7", "zmc -m 8"]);
     }
 
     /// Regression for #113: two Local monitors share one `zmc -d /dev/video0`;

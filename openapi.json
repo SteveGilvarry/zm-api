@@ -11319,6 +11319,8 @@
         "tags": [
           "Monitors"
         ],
+        "summary": "Delete a monitor",
+        "description": "Marks the monitor deleted, as ZoneMinder does: its capture process stops and the row and its events stay. The monitor drops out of `GET /monitors` unless `include_deleted=true`, and `PATCH` with `deleted: false` restores it. With `purge=true` the row is removed for good; its events are left for the audit to clear.",
         "operationId": "delete_monitor",
         "parameters": [
           {
@@ -11331,11 +11333,20 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "purge",
+            "in": "query",
+            "description": "Remove the row instead of marking the monitor deleted. Off by default.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Monitor deleted successfully"
+            "description": "Monitor marked deleted, or removed with `purge=true`"
           },
           "401": {
             "description": "Unauthorized - Invalid or missing token",
