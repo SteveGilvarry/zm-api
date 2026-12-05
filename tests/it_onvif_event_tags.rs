@@ -9,7 +9,7 @@
 //! Requires the test database at 1.39.57:
 //!   APP_PROFILE=test-db cargo nextest run --test it_onvif_event_tags --run-ignored all
 
-mod common;
+use crate::common;
 
 use common::fixtures::{insert_monitor, unique_name, RowGuard};
 use common::harness::TestApp;
