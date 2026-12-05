@@ -1099,6 +1099,14 @@ recognisable path forward.
 
 ### Changed
 
+- **zm-api needs ZoneMinder 1.39.57 or newer.** The schema cutover moves
+  from 1.39.41 to 1.39.57, so against an older ZoneMinder database zm-api
+  logs "the ZoneMinder database is at …, older than the 1.39.57 this zm-api
+  needs" at startup and answers 503 until the database catches up. Upgrade
+  ZoneMinder first. zmrepo's Debian and Ubuntu packages are already past
+  1.39.57; its EL and Fedora builds were stuck at 1.39.46 until ZoneMinder
+  #8963 fixed the RPM build.
+
 - **Requests use about a third less CPU.** Measured across 19 read endpoints:
   1.56x less CPU per request and 1.75x lower median latency. Per-request
   INFO logs and `#[instrument]` spans are now DEBUG (the bunyan layer wrote
