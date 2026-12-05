@@ -441,13 +441,26 @@ jobs:
       - name: Compare against the committed baseline
         run: python3 scripts/check-openapi-compat.py openapi.json /tmp/openapi-current.json
 
+  # The migration chain runs on MySQL as well as MariaDB: MySQL refuses some
+  # statements over the prepared statement protocol that MariaDB accepts, and
+  # a chain that stops there never creates zm-api's own tables (#312).
   schema-parity:
-    name: Baseline Schema Parity
+    name: Baseline Schema Parity${{ matrix.db.suffix }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db:
+          - suffix: ""
+            image: mariadb:11.8
+            health: healthcheck.sh --connect --innodb_initialized
+          - suffix: " (MySQL 8.4)"
+            image: mysql:8.4
+            health: mysqladmin ping -h 127.0.0.1 -ptest_root_pass
 
     services:
       mysql:
-        image: mariadb:11.8
+        image: ${{ matrix.db.image }}
         env:
           MYSQL_ROOT_PASSWORD: test_root_pass
           MYSQL_DATABASE: zm_test
@@ -456,10 +469,10 @@ jobs:
         ports:
           - 3307:3306
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-cmd="${{ matrix.db.health }}"
           --health-interval=10s
           --health-timeout=5s
-          --health-retries=5
+          --health-retries=10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -502,6 +515,13 @@ jobs:
           MYSQL_PORT: 3307
           MYSQL_ROOT_PASSWORD: test_root_pass
         run: ./scripts/schema-parity.sh
+
+      # parity_legacy is now a schema ZoneMinder's own create script made,
+      # with no migration records: what zm-api meets on an existing install.
+      - name: Stamp an existing ZoneMinder schema, then migrate it
+        env:
+          STAMP_TEST_DATABASE_URL: mysql://root:test_root_pass@127.0.0.1:3307/parity_legacy
+        run: cargo test --lib migration::stamp::tests::stamps_externally_created_schema_then_migrates -- --ignored --exact
 
   postgres-schema:
     name: Postgres Schema (migrator up)

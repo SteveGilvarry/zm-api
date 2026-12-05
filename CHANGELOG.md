@@ -361,6 +361,16 @@ recognisable path forward.
   matches the policy zm-web ships: `worker-src 'self' blob:`, `form-action
   'self'`, `data:` in `media-src`, and `frame-ancestors 'self'` where it was
   `'none'` (#313).
+- **Migrations no longer fail at every start on MySQL.** `zm_1_39_26` sent its
+  trigger statements over the prepared statement protocol, which MySQL
+  refuses with error 1295, so the chain stopped there and nothing after it
+  was applied. They now go as plain statements. zm-api also no longer tries
+  to run a mirrored update over a schema ZoneMinder's own packages have
+  already upgraded: at each start it records the updates the schema's
+  version says it holds. `zm-api-db up` on an empty MySQL database also
+  stopped at the first table, on the `''` default of `Monitors.Device`, which
+  MySQL does not allow on a TEXT column. CI runs the migration chain on MySQL
+  8.4 as well as MariaDB (#312).
 
 - **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
   the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then

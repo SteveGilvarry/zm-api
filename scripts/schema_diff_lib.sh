@@ -20,7 +20,9 @@ sql() { # sql [client args...]  - reads statements from stdin
 # dump_db <database> <outfile> <table_source_db>
 #
 # Normalized structural dump: columns, indexes, triggers. Integer display
-# widths are stripped (deprecated, cosmetic) and column ORDER is ignored:
+# widths are stripped (deprecated, cosmetic), a default of now(N) reads as
+# CURRENT_TIMESTAMP(N) (MySQL keeps whichever spelling the DDL used; MariaDB
+# shows one for both) and column ORDER is ignored:
 # legacy ALTER chains append columns in a different physical order than a
 # fresh create, which is semantically irrelevant and would require full
 # table rebuilds on user databases to converge. Comparison is restricted to
@@ -33,7 +35,9 @@ dump_db() {
 SELECT c.TABLE_NAME, c.COLUMN_NAME,
        REGEXP_REPLACE(c.COLUMN_TYPE,
          '^(tinyint|smallint|mediumint|int|bigint)\\\\([0-9]+\\\\)', '\\\\1'),
-       c.IS_NULLABLE, COALESCE(c.COLUMN_DEFAULT, 'NULL'),
+       c.IS_NULLABLE,
+       REGEXP_REPLACE(COALESCE(c.COLUMN_DEFAULT, 'NULL'),
+         '^now\\\\(', 'CURRENT_TIMESTAMP('),
        UPPER(c.EXTRA), c.CHARACTER_SET_NAME, c.COLLATION_NAME
 FROM information_schema.COLUMNS c
 WHERE c.TABLE_SCHEMA = '$db'
