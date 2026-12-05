@@ -36,6 +36,8 @@ async fn create_monitor_db(db: &DatabaseConnection) -> Result<monitors::Model, D
     let name = format!("{}zone_monitor", test_prefix());
     let model = monitors::ActiveModel {
         name: Set(name),
+        // No default survives on MySQL: see `service::monitor::create`.
+        device: Set(String::new()),
         ..Default::default()
     };
     model.insert(db).await

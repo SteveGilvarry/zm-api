@@ -349,6 +349,10 @@ recognisable path forward.
 
 ### Fixed
 
+- **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
+  the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then
+  refuses an insert that leaves the column out. zm-api now always sends it.
+
 - **The Fedora package builds on a 16 GB machine.** Fedora's Rust flags
   compile each crate as one codegen unit with full debug info, and zm-api's
   main crate built that way ran rustc out of memory. The rpm spec now asks

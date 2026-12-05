@@ -68,6 +68,8 @@ pub async fn delete_device(db: &DatabaseConnection, device_id: u32) -> Result<()
 pub async fn insert_monitor(db: &DatabaseConnection, label: &str) -> Result<MonitorModel, DbErr> {
     MonitorActiveModel {
         name: Set(unique_name(label)),
+        // No default survives on MySQL: see `service::monitor::create`.
+        device: Set(String::new()),
         ..Default::default()
     }
     .insert(db)
