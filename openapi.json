@@ -11320,7 +11320,7 @@
           "Monitors"
         ],
         "summary": "Delete a monitor",
-        "description": "Marks the monitor deleted, as ZoneMinder does: its capture process stops and the row and its events stay. The monitor drops out of `GET /monitors` unless `include_deleted=true`, and `PATCH` with `deleted: false` restores it. With `purge=true` the row is removed for good; its events are left for the audit to clear.",
+        "description": "Marks the monitor deleted, as ZoneMinder does: its capture process stops and the row and its events stay. The monitor drops out of `GET /monitors` unless `include_deleted=true`, and `PATCH` with `deleted: false` restores it.\n\n`purge=true` removes a monitor for good, with its events and their files. It is refused with 409 unless the monitor is already marked deleted, so it takes two calls to lose anything. The purge runs in the background and the route answers 202; the monitor is gone from `GET /monitors?include_deleted=true` when it has finished.",
         "operationId": "delete_monitor",
         "parameters": [
           {
@@ -11337,7 +11337,7 @@
           {
             "name": "purge",
             "in": "query",
-            "description": "Remove the row instead of marking the monitor deleted. Off by default.",
+            "description": "Remove a monitor already marked deleted, with its events and their\nfiles. Off by default.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -11346,7 +11346,10 @@
         ],
         "responses": {
           "200": {
-            "description": "Monitor marked deleted, or removed with `purge=true`"
+            "description": "Monitor marked deleted"
+          },
+          "202": {
+            "description": "Purge started (`purge=true`)"
           },
           "401": {
             "description": "Unauthorized - Invalid or missing token",
@@ -11370,6 +11373,16 @@
           },
           "404": {
             "description": "Monitor not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`purge=true` on a monitor not yet marked deleted",
             "content": {
               "application/json": {
                 "schema": {

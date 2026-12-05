@@ -899,11 +899,28 @@ pub async fn update(
     Ok(MonitorResponse::from(updated_monitor))
 }
 
+/// What `DELETE /monitors/{id}` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleted {
+    /// The monitor is marked deleted and can be restored.
+    Marked,
+    /// The purge is running in the background.
+    PurgeStarted,
+}
+
 /// `DELETE /monitors/{id}`. Marks the monitor deleted, as ZoneMinder's
 /// `Monitor::delete()` does: its daemons stop and the row and its events
-/// stay, so `PATCH` with `deleted: false` brings it back. With `purge` the
-/// row itself goes; the events are left for the audit to clear (#318).
-pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope, purge: bool) -> AppResult<()> {
+/// stay, so `PATCH` with `deleted: false` brings it back (#318).
+///
+/// With `purge` the monitor and its events go for good, as ZoneMinder's
+/// `Monitor::destroy()` removes them. That is only allowed for a monitor
+/// already marked deleted, so nothing is lost in one call.
+pub async fn delete(
+    state: &AppState,
+    id: u32,
+    scope: &MonitorScope,
+    purge: bool,
+) -> AppResult<Deleted> {
     info!("Deleting monitor with ID: {id} (purge: {purge}).");
     ensure_visible(scope, id, Level::Edit)?;
     let monitor = repo::monitors::find_by_id(state.db(), id)
@@ -914,13 +931,26 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope, purge: bool
                 resource_type: ResourceType::File,
             })
         })?;
+    if purge && monitor.deleted == 0 {
+        return Err(AppError::ConflictError(format!(
+            "Monitor {id} is not marked deleted. Delete it first, then purge it."
+        )));
+    }
     // Its daemons first, while the row still exists: a zmc whose monitor row
     // vanished crash-looped forever (#76). Reconcile also catches this.
     crate::service::monitor_daemons::deleting(state, &monitor).await;
-    let scheduled = scheduled_actions_involving(state, id).await?;
     if purge {
-        repo::monitors::delete(state.db(), monitor).await?;
-    } else if monitor.deleted == 0 {
+        // A monitor can hold years of events, so the request does not wait.
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = purge_monitor(&state, id).await {
+                tracing::error!("Purge of monitor {id} stopped: {e}. Run the purge again.");
+            }
+        });
+        return Ok(Deleted::PurgeStarted);
+    }
+    let scheduled = scheduled_actions_involving(state, id).await?;
+    if monitor.deleted == 0 {
         let mut row = monitor.into_active_model();
         row.deleted = Set(1);
         repo::monitors::update(state.db(), row).await?;
@@ -931,6 +961,89 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope, purge: bool
     if scheduled {
         crate::service::crontab::rebuild(state).await;
     }
+    Ok(Deleted::Marked)
+}
+
+/// Events removed per query while purging a monitor.
+const PURGE_BATCH: u64 = 500;
+
+/// Remove a deleted monitor's events, then its rows. The monitor row goes
+/// last, so a purge cut short by a restart leaves a monitor that is still
+/// marked deleted and can be purged again.
+///
+/// Events on a storage area another server owns stay, because this server
+/// can't remove their files. The monitor row then stays too.
+async fn purge_monitor(state: &AppState, id: u32) -> AppResult<()> {
+    use crate::cluster::Owner;
+    use crate::entity::{event_summaries, events, monitor_status, triggers_x10};
+    use sea_orm::{QueryOrder, QuerySelect};
+
+    let storage_servers: std::collections::HashMap<u16, Option<u32>> =
+        repo::storage::find_all(state.db())
+            .await?
+            .into_iter()
+            .map(|s| (s.id, s.server_id))
+            .collect();
+    let elsewhere = |event: &events::Model| {
+        let server = event
+            .storage_id
+            .and_then(|sid| storage_servers.get(&sid).copied().flatten());
+        matches!(state.cluster.owner_of_storage(server), Owner::Peer(_))
+    };
+
+    let (mut removed, mut kept, mut after) = (0u64, 0u64, 0u64);
+    loop {
+        let batch = events::Entity::find()
+            .filter(events::Column::MonitorId.eq(id))
+            .filter(events::Column::Id.gt(after))
+            .order_by_asc(events::Column::Id)
+            .limit(PURGE_BATCH)
+            .all(state.db())
+            .await?;
+        let Some(last) = batch.last() else { break };
+        after = last.id;
+        for event in &batch {
+            if elsewhere(event) {
+                kept += 1;
+                continue;
+            }
+            repo::events::delete_with_children(state.db(), event.id).await?;
+            crate::service::event_storage::delete_event_media(state, event).await?;
+            removed += 1;
+        }
+    }
+    if kept > 0 {
+        tracing::warn!(
+            "Purge of monitor {id}: removed {removed} events and kept {kept} on storage \
+             another server owns. The monitor stays until those are gone."
+        );
+        return Ok(());
+    }
+
+    // The tables ZoneMinder's Monitor::destroy() clears, then the row.
+    let db = state.db();
+    zones::Entity::delete_many()
+        .filter(zones::Column::MonitorId.eq(id))
+        .exec(db)
+        .await?;
+    triggers_x10::Entity::delete_many()
+        .filter(triggers_x10::Column::MonitorId.eq(id))
+        .exec(db)
+        .await?;
+    monitor_status::Entity::delete_many()
+        .filter(monitor_status::Column::MonitorId.eq(id))
+        .exec(db)
+        .await?;
+    event_summaries::Entity::delete_many()
+        .filter(event_summaries::Column::MonitorId.eq(id))
+        .exec(db)
+        .await?;
+    let scheduled = scheduled_actions_involving(state, id).await?;
+    monitors::Entity::delete_by_id(id).exec(db).await?;
+    if scheduled {
+        crate::service::crontab::rebuild(state).await;
+    }
+    info!("Purged monitor {id} and its {removed} events.");
     Ok(())
 }
 

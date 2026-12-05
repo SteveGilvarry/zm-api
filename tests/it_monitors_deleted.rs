@@ -111,20 +111,61 @@ async fn delete_marks_the_monitor_deleted_and_patch_restores_it() {
     assert!(!resp.json::<MonitorResponse>().deleted);
 }
 
-/// #318: `?purge=true` removes the row.
+/// A purge removes the monitor and its events, and only after the monitor
+/// has been marked deleted.
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
-async fn delete_with_purge_removes_the_row() {
+async fn purge_needs_a_deleted_monitor_and_removes_it_with_its_events() {
+    use sea_orm::EntityTrait;
+    use zm_api::entity::events;
+
     let app = TestApp::spawn().await;
     let token = superuser_token();
 
     let m = insert_monitor(&app.db, "DelPurge").await.expect("monitor");
     let _m = RowGuard::monitor(m.id);
+    let event = events::ActiveModel {
+        monitor_id: Set(m.id),
+        state_id: Set(1),
+        name: Set("DelPurgeEvent".into()),
+        start_date_time: Set(Some(zm_api::util::time::db_utc_now())),
+        ..Default::default()
+    }
+    .insert(&app.db)
+    .await
+    .expect("event");
+    let event_id = event.id;
+    let _e = RowGuard::new(format!("Events#{event_id}"), move |db| async move {
+        let _ = events::Entity::delete_by_id(event_id).exec(&db).await;
+    });
     let path = format!("/api/v3/monitors/{}", m.id);
+    let purge = format!("{path}?purge=true");
 
-    let resp = app.delete(&format!("{path}?purge=true"), &token).await;
-    assert_status(&resp, StatusCode::OK);
-
+    // A live monitor can't be purged, and nothing is touched.
+    let resp = app.delete(&purge, &token).await;
+    assert_status(&resp, StatusCode::CONFLICT);
     let resp = app.get(&path, &token).await;
-    assert_status(&resp, StatusCode::NOT_FOUND);
+    assert_status(&resp, StatusCode::OK);
+    assert!(!resp.json::<MonitorResponse>().deleted);
+
+    let resp = app.delete(&path, &token).await;
+    assert_status(&resp, StatusCode::OK);
+    let resp = app.delete(&purge, &token).await;
+    assert_status(&resp, StatusCode::ACCEPTED);
+
+    // The purge runs in the background.
+    let mut gone = false;
+    for _ in 0..100 {
+        if app.get(&path, &token).await.status() == StatusCode::NOT_FOUND {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(gone, "the purged monitor is still there after 10 s");
+    let left = events::Entity::find_by_id(event_id)
+        .one(&app.db)
+        .await
+        .expect("query");
+    assert!(left.is_none(), "the purged monitor's event is still there");
 }
