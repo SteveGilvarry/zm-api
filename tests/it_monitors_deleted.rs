@@ -80,3 +80,51 @@ async fn get_by_id_still_returns_a_soft_deleted_monitor() {
     let body: MonitorResponse = resp.json();
     assert!(body.deleted);
 }
+
+/// #318: `DELETE` marks the monitor deleted, as ZoneMinder's
+/// `Monitor::delete()` does. The row stays and `PATCH` restores it.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn delete_marks_the_monitor_deleted_and_patch_restores_it() {
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+
+    let m = insert_monitor(&app.db, "DelSoft").await.expect("monitor");
+    let _m = RowGuard::monitor(m.id);
+    let path = format!("/api/v3/monitors/{}", m.id);
+
+    let resp = app.delete(&path, &token).await;
+    assert_status(&resp, StatusCode::OK);
+
+    let resp = app.get(&path, &token).await;
+    assert_status(&resp, StatusCode::OK);
+    assert!(resp.json::<MonitorResponse>().deleted);
+
+    // Deleting it again changes nothing.
+    let resp = app.delete(&path, &token).await;
+    assert_status(&resp, StatusCode::OK);
+
+    let resp = app
+        .patch_json(&path, &token, &serde_json::json!({ "deleted": false }))
+        .await;
+    assert_status(&resp, StatusCode::OK);
+    assert!(!resp.json::<MonitorResponse>().deleted);
+}
+
+/// #318: `?purge=true` removes the row.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn delete_with_purge_removes_the_row() {
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+
+    let m = insert_monitor(&app.db, "DelPurge").await.expect("monitor");
+    let _m = RowGuard::monitor(m.id);
+    let path = format!("/api/v3/monitors/{}", m.id);
+
+    let resp = app.delete(&format!("{path}?purge=true"), &token).await;
+    assert_status(&resp, StatusCode::OK);
+
+    let resp = app.get(&path, &token).await;
+    assert_status(&resp, StatusCode::NOT_FOUND);
+}

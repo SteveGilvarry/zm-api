@@ -1,7 +1,7 @@
 // src/dto/request/monitor.rs
 use garde::Validate;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 // use sea_orm::ActiveEnum; // Unused import
 use crate::entity::sea_orm_active_enums::{
     Analysing, AnalysisImage, AnalysisSource, Capturing, Decoding, DefaultCodec, DeviceClass,
@@ -1598,6 +1598,15 @@ pub struct MonitorListParams {
     #[serde(default)]
     #[garde(skip)]
     pub include_deleted: bool,
+}
+
+/// Query parameters of `DELETE /monitors/{id}`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MonitorDeleteParams {
+    /// Remove the row instead of marking the monitor deleted. Off by default.
+    #[serde(default)]
+    pub purge: bool,
 }
 
 impl MonitorListParams {

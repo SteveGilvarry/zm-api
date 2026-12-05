@@ -349,6 +349,16 @@ recognisable path forward.
 
 ### Fixed
 
+- **`DELETE /monitors/{id}` marks the monitor deleted.** It removed the row,
+  which left the monitor's events pointing at an id that no longer existed
+  and gave no way back. It now does what ZoneMinder's own delete does: the
+  capture process stops, `Deleted` is set, and `PATCH` with `deleted: false`
+  restores the monitor. `?purge=true` removes the row (#318).
+- **The supervisor no longer starts `zmc` for a monitor that does not
+  capture.** In takeover mode, creating or saving a monitor with Capturing
+  None, or one marked deleted, still started a capture process. Daemon
+  entries of deleted monitors also stayed in `/system/status`; they now go
+  once the process has stopped (#319).
 - **An event window includes the event still recording.** `GET /events` with
   both `start_time` and `end_time` returned only events that began and ended
   inside the window. It now returns every event that overlaps it, so a

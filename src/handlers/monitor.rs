@@ -4,7 +4,7 @@ use garde::Validate;
 use tracing::{info, warn};
 
 use crate::cluster::forward::restart_on_owner;
-use crate::dto::request::monitor::MonitorListParams;
+use crate::dto::request::monitor::{MonitorDeleteParams, MonitorListParams};
 use crate::dto::request::{
     AlarmControlRequest, CreateMonitorRequest, MonitorStateRequest, UpdateMonitorRequest,
 };
@@ -199,11 +199,18 @@ pub async fn update_monitor(
 #[utoipa::path(
     delete,
     path = "/api/v3/monitors/{id}",
+    summary = "Delete a monitor",
+    description = "Marks the monitor deleted, as ZoneMinder does: its capture \
+        process stops and the row and its events stay. The monitor drops out \
+        of `GET /monitors` unless `include_deleted=true`, and `PATCH` with \
+        `deleted: false` restores it. With `purge=true` the row is removed \
+        for good; its events are left for the audit to clear.",
     params(
-        ("id" = u32, Path, description = "Monitor identifier")
+        ("id" = u32, Path, description = "Monitor identifier"),
+        MonitorDeleteParams
     ),
     responses(
-        (status = 200, description = "Monitor deleted successfully"),
+        (status = 200, description = "Monitor marked deleted, or removed with `purge=true`"),
         (status = 401, description = "Unauthorized - Invalid or missing token", body = AppResponseError),
         (status = 403, description = "Needs Monitors Edit, and Edit on this monitor", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),
@@ -217,6 +224,7 @@ pub async fn update_monitor(
 pub async fn delete_monitor(
     State(state): State<AppState>,
     Path(id): Path<u32>,
+    Query(params): Query<MonitorDeleteParams>,
     claims: UserClaims,
     scope: MonitorScope,
 ) -> AppResult<Json<()>> {
@@ -228,7 +236,7 @@ pub async fn delete_monitor(
         ));
     }
     info!("Deleting monitor with ID: {id}.");
-    match service::monitor::delete(&state, id, &scope).await {
+    match service::monitor::delete(&state, id, &scope, params.purge).await {
         Ok(_) => Ok(Json(())),
         Err(e) => {
             warn!("Failed to delete monitor: {e:?}.");

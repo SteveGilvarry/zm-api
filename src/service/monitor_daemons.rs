@@ -119,7 +119,10 @@ fn runs_elsewhere(state: &AppState, m: &MonitorModel) -> bool {
 pub async fn created(state: &AppState, m: &MonitorModel) {
     match &state.daemon_manager {
         Some(_) if runs_elsewhere(state, m) => {}
-        Some(dm) => log_manager(m.id, "start", dm.start_monitor(m.id).await),
+        // The manager starts whatever it is asked to, so ask only for a
+        // monitor that captures (#319).
+        Some(dm) if should_run(m) => log_manager(m.id, "start", dm.start_monitor(m.id).await),
+        Some(_) => {}
         None => passive_start(state, m).await,
     }
 }
@@ -131,6 +134,8 @@ pub async fn updated(state: &AppState, old: &MonitorModel, new: &MonitorModel) {
         Some(dm) if runs_elsewhere(state, new) => {
             log_manager(new.id, "stop", dm.stop_monitor(new.id).await)
         }
+        // Saved as not capturing, or deleted: stop it and start nothing.
+        Some(dm) if !should_run(new) => log_manager(new.id, "stop", dm.stop_monitor(new.id).await),
         Some(dm) => log_manager(new.id, "restart", dm.restart_monitor(new.id).await),
         None => {
             if old.r#type != MonitorType::WebSite {
