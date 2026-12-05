@@ -362,6 +362,28 @@ recognisable path forward.
   With no frame size on the monitor, detection zones go out as
   `"units": "percent"` and a percent privacy zone is left out with an error
   in the log (#307).
+- **The served UI no longer runs into the rate limiter.** With `[web]` on,
+  zm-web's files went through the same per-IP limiter as the API, and a few
+  page loads spent the shipped budget. The browser then got 429 for script
+  chunks and for the page itself. GET requests for the UI's files are now
+  outside the limiter; API calls are not (#311).
+- **`config.js` is no longer cached for a year.** Only files under `/assets/`
+  are sent as immutable. `config.js` is `no-store` and every other UI file is
+  revalidated (#313).
+- **The default content security policy allows hls.js workers.** It now
+  matches the policy zm-web ships: `worker-src 'self' blob:`, `form-action
+  'self'`, `data:` in `media-src`, and `frame-ancestors 'self'` where it was
+  `'none'` (#313).
+- **Migrations no longer fail at every start on MySQL.** `zm_1_39_26` sent its
+  trigger statements over the prepared statement protocol, which MySQL
+  refuses with error 1295, so the chain stopped there and nothing after it
+  was applied. They now go as plain statements. zm-api also no longer tries
+  to run a mirrored update over a schema ZoneMinder's own packages have
+  already upgraded: at each start it records the updates the schema's
+  version says it holds. `zm-api-db up` on an empty MySQL database also
+  stopped at the first table, on the `''` default of `Monitors.Device`, which
+  MySQL does not allow on a TEXT column. CI runs the migration chain on MySQL
+  8.4 as well as MariaDB (#312).
 
 - **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
   the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then

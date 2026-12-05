@@ -844,8 +844,23 @@ impl MigrationTrait for Migration {
             }
         }
 
+        // MySQL refuses a literal default on a TEXT or BLOB column (error
+        // 1101); MariaDB keeps it. ZoneMinder's zm_create.sql loads with
+        // strict mode off, where MySQL drops the default with a warning, so
+        // its `Monitors.Device tinytext NOT NULL default ''` has none there.
+        // Create the same table: leave the default out on MySQL.
+        let no_text_defaults = backend == DatabaseBackend::MySql
+            && !crate::migration::mysql_compat::is_mariadb(manager).await?;
         for (_name, table_fn) in tables::all_tables() {
-            manager.create_table(table_fn(backend)).await?;
+            let table = table_fn(backend);
+            if no_text_defaults {
+                let sql = crate::migration::mysql_compat::without_text_defaults(
+                    &table.to_string(MysqlQueryBuilder),
+                );
+                manager.get_connection().execute_unprepared(&sql).await?;
+            } else {
+                manager.create_table(table).await?;
+            }
         }
 
         for group in tables::all_indexes(backend) {

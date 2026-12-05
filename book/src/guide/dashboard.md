@@ -33,11 +33,14 @@ What you get:
 - **API paths are never shadowed.** `/api/`, `/swagger-ui`, `/api-docs` and
   `/.well-known/` keep their JSON 404 envelope. A mistyped endpoint still fails
   loudly instead of quietly returning an HTML page with status 200.
-- **Cache headers that match how the UI is built** — hashed assets are
-  `immutable` for a year, `index.html` is always `no-cache` because it names the
-  current asset hashes.
+- **Cache headers that match how the UI is built** — files under `/assets/`
+  have hashed names and are `immutable` for a year. `config.js` is `no-store`.
+  `index.html` and everything else is `no-cache`, so the browser revalidates it.
 - **A Content-Security-Policy** on UI responses only, configurable via
-  `web.content_security_policy` (empty disables it).
+  `web.content_security_policy` (empty disables it). The default is the policy
+  zm-web ships in its own nginx template.
+- **No rate limit on the UI's files.** GET requests outside the API paths skip
+  the per-IP limiter. API calls are still counted.
 
 Off by default: a deployment fronted by a CDN, or one already running a proxy,
 should keep serving the files there. If `web.enabled` is true but the directory
