@@ -51,7 +51,7 @@ jobs:
           --health-retries=5
       
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_PASSWORD: test_root_pass
           POSTGRES_USER: postgres
@@ -148,9 +148,11 @@ jobs:
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
 
-  # The integration tests on the databases distributions ship, beside the
-  # MariaDB 11.8 of the main job: MariaDB 10.11 (Debian 12, Ubuntu 24.04) and
-  # MySQL 8.0 (the RHEL 9 family).
+  # The integration tests on the other databases an install may run, beside
+  # the MariaDB 11.8 of the main job. Every row is a long-term-support
+  # release that still gets fixes: the older MariaDB that Ubuntu 24.04 ships,
+  # the newest MariaDB, and both supported MySQL lines. MySQL 8.0 reached end
+  # of life on 30 April 2026 and is no longer tested.
   db-compat:
     name: Database compatibility (${{ matrix.db.name }})
     runs-on: ubuntu-latest
@@ -161,8 +163,14 @@ jobs:
           - name: MariaDB 10.11
             image: mariadb:10.11
             health: healthcheck.sh --connect --innodb_initialized
-          - name: MySQL 8.0
-            image: mysql:8.0
+          - name: MariaDB 12.3
+            image: mariadb:12.3
+            health: healthcheck.sh --connect --innodb_initialized
+          - name: MySQL 8.4
+            image: mysql:8.4
+            health: mysqladmin ping -h 127.0.0.1 -ptest_root_pass
+          - name: MySQL 9.7
+            image: mysql:9.7
             health: mysqladmin ping -h 127.0.0.1 -ptest_root_pass
     env:
       APP_PROFILE: test-db
@@ -288,7 +296,7 @@ jobs:
           --health-retries=5
 
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_PASSWORD: test_root_pass
           POSTGRES_USER: postgres
@@ -515,7 +523,7 @@ jobs:
           --health-timeout=5s
           --health-retries=5
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_PASSWORD: test_root_pass
           POSTGRES_USER: postgres

@@ -31,7 +31,7 @@ services:
 
   # PostgreSQL test database for schema comparison
   test-db-postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: zm-test-postgres
     environment:
       POSTGRES_PASSWORD: test_root_pass
@@ -40,7 +40,10 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
-      - test-db-postgres-data:/var/lib/postgresql/data
+      # PostgreSQL 18 keeps its data under /var/lib/postgresql/18/docker and
+      # declares the volume one level up. A new volume name, so a PostgreSQL
+      # 16 data directory from an earlier run is not mounted into 18.
+      - test-db-postgres18-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -49,4 +52,4 @@ services:
 
 volumes:
   test-db-data:
-  test-db-postgres-data:
+  test-db-postgres18-data:

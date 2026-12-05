@@ -71,15 +71,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Against ZoneMinder master.
+          # Against ZoneMinder master. The package is built and installed
+          # inside the distro's own container, so the runner's release does
+          # not matter: it only supplies Docker and the architecture.
+          - { distro: ubuntu-26.04, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
+          - { distro: ubuntu-26.04, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
           - { distro: ubuntu-24.04, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
           - { distro: ubuntu-24.04, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
           - { distro: debian-13, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
-          # Has never run green: zmrepo's EL builds are x86_64 only at master,
-          # so this flow could not be tried before it reached CI.
+          - { distro: debian-13, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
+          # Have never run green. The package builds, but zmrepo's Enterprise
+          # Linux builds of ZoneMinder lag master (1.39.46 on 5 December 2026,
+          # against the 1.39.57 zm-api needs), so the install walk stops.
+          - { distro: rocky-10, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master, unproven: true }
           - { distro: rocky-9, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master, unproven: true }
           # No upstream master package: install, accounts, upgrade, removal.
-          - { distro: fedora-44, arch: amd64, runner: ubuntu-24.04, flow: package }
+          - { distro: fedora-45, arch: amd64, runner: ubuntu-24.04, flow: package }
           - { distro: opensuse-tumbleweed, arch: amd64, runner: ubuntu-24.04, flow: package }
           - { distro: arch, arch: amd64, runner: ubuntu-24.04, flow: package }
     steps:

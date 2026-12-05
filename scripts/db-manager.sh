@@ -270,7 +270,7 @@ setup_postgresql() {
     else
         container_exists "$CONTAINER_NAME_POSTGRES" && "$CONTAINER_CMD" rm -f "$CONTAINER_NAME_POSTGRES" >/dev/null 2>&1 || true
 
-        log_info "Starting PostgreSQL 16 container ($CONTAINER_NAME_POSTGRES)..."
+        log_info "Starting PostgreSQL 18 container ($CONTAINER_NAME_POSTGRES)..."
         "$CONTAINER_CMD" run \
             --name "$CONTAINER_NAME_POSTGRES" \
             -e POSTGRES_PASSWORD="$PG_PASSWORD" \
@@ -278,7 +278,7 @@ setup_postgresql() {
             -e POSTGRES_DB="$PG_DATABASE" \
             -p "$PG_PORT:5432" \
             -d \
-            postgres:16-alpine >/dev/null
+            postgres:18-alpine >/dev/null
 
         log_info "Waiting for PostgreSQL to be ready..."
         for i in $(seq 1 30); do
