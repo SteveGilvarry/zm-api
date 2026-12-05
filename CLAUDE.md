@@ -100,7 +100,7 @@ APP_PROFILE=test-db cargo test --test '*' -- --include-ignored
 
 # The integration tests are one binary (tests/integration.rs); run one file's
 # tests by filtering on its module name
-APP_PROFILE=test-db cargo test --test integration it_events:: -- --include-ignored
+APP_PROFILE=test-db cargo test --test integration it_event_delete:: -- --include-ignored
 ```
 
 ## Configuration
