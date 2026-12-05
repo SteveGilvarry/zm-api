@@ -355,8 +355,10 @@ recognisable path forward.
   was applied. They now go as plain statements. zm-api also no longer tries
   to run a mirrored update over a schema ZoneMinder's own packages have
   already upgraded: at each start it records the updates the schema's
-  version says it holds. CI runs the migration chain on MySQL 8.4 as well as
-  MariaDB (#312).
+  version says it holds. `zm-api-db up` on an empty MySQL database also
+  stopped at the first table, on the `''` default of `Monitors.Device`, which
+  MySQL does not allow on a TEXT column. CI runs the migration chain on MySQL
+  8.4 as well as MariaDB (#312).
 
 - **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
   the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then
