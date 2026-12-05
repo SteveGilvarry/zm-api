@@ -53,21 +53,24 @@ fn default_asset_max_age() -> u64 {
     31_536_000 // one year
 }
 
-/// Deliberately permissive about where media and XHR may go, because the UI
-/// talks to this same origin and may be pointed at a TURN server; strict about
-/// script and object sources, which is where XSS lands.
+/// The policy zm-web ships in its own nginx template, so the UI behaves the
+/// same served from here. Scripts and objects are held to this origin, which
+/// is where XSS lands. `worker-src blob:` is for hls.js, which runs its
+/// demuxer in a blob worker and falls back to the main thread without it.
 fn default_csp() -> String {
     [
         "default-src 'self'",
         "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
-        "media-src 'self' blob:",
+        "media-src 'self' blob: data:",
+        "font-src 'self'",
         "connect-src 'self' ws: wss:",
-        "font-src 'self' data:",
-        "object-src 'none'",
-        "frame-ancestors 'none'",
+        "worker-src 'self' blob:",
+        "frame-ancestors 'self'",
         "base-uri 'self'",
+        "form-action 'self'",
+        "object-src 'none'",
     ]
     .join("; ")
 }
@@ -144,10 +147,20 @@ mod tests {
     fn the_default_csp_locks_down_the_dangerous_directives() {
         let csp = default_csp();
         assert!(csp.contains("object-src 'none'"));
-        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("frame-ancestors 'self'"));
+        assert!(csp.contains("form-action 'self'"));
+        // hls.js runs its demuxer in a blob worker (#313).
+        assert!(csp.contains("worker-src 'self' blob:"));
         assert!(
             csp.contains("script-src 'self'") && !csp.contains("script-src 'self' 'unsafe-inline'"),
             "inline script must not be allowed: {csp}"
         );
+    }
+
+    /// The shipped settings file repeats the policy; the two must not drift.
+    #[test]
+    fn base_toml_carries_the_default_csp() {
+        let base = include_str!("../../settings/base.toml");
+        assert!(base.contains(&default_csp()), "settings/base.toml differs");
     }
 }

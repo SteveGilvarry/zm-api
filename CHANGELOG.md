@@ -349,6 +349,18 @@ recognisable path forward.
 
 ### Fixed
 
+- **The served UI no longer runs into the rate limiter.** With `[web]` on,
+  zm-web's files went through the same per-IP limiter as the API, and a few
+  page loads spent the shipped budget. The browser then got 429 for script
+  chunks and for the page itself. GET requests for the UI's files are now
+  outside the limiter; API calls are not (#311).
+- **`config.js` is no longer cached for a year.** Only files under `/assets/`
+  are sent as immutable. `config.js` is `no-store` and every other UI file is
+  revalidated (#313).
+- **The default content security policy allows hls.js workers.** It now
+  matches the policy zm-web ships: `worker-src 'self' blob:`, `form-action
+  'self'`, `data:` in `media-src`, and `frame-ancestors 'self'` where it was
+  `'none'` (#313).
 - **Migrations no longer fail at every start on MySQL.** `zm_1_39_26` sent its
   trigger statements over the prepared statement protocol, which MySQL
   refuses with error 1295, so the chain stopped there and nothing after it

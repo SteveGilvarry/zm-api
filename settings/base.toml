@@ -38,12 +38,12 @@ public_prefix = ""
 enabled = false
 # Where zm-web's built dist/ lives — the directory containing index.html.
 root = "/usr/share/zm-web"
-# Asset filenames are content-hashed, so a year is safe. index.html is always
-# sent no-cache: it names the current hashes, and caching it pins a browser to
-# a stale build.
+# For files under /assets/, whose names carry a content hash, so a year is
+# safe. Everything else is revalidated on each load, and config.js is never
+# stored.
 asset_max_age_secs = 31536000
 # Sent on UI responses only, never on API responses. Empty disables it.
-content_security_policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+content_security_policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
 [server.tls]
 enabled = false
