@@ -246,7 +246,11 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
         onvif_event_tags: req.onvif_event_tags.map_or(NotSet, Set),
         onvif_alarm_text: Set(req.onvif_alarm_text),
         use_amcrest_api: req.use_amcrest_api.map_or(NotSet, Set),
-        device: req.device.map_or(NotSet, Set),
+        // Always sent. The schema declares `Device tinytext NOT NULL default ''`,
+        // and MySQL drops a literal default on a TEXT column when it creates
+        // the table, so the column has none. MySQL 9.7 in strict mode then
+        // refuses an insert that leaves it out.
+        device: Set(req.device.unwrap_or_default()),
         channel: req.channel.map_or(NotSet, Set),
         format: req.format.map_or(NotSet, Set),
         v4l_multi_buffer: Set(req.v4l_multi_buffer),
