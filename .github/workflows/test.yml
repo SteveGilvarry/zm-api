@@ -86,29 +86,19 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
 
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo index
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
-
       # Build caches hold objects compiled against this runner's FFmpeg. When
       # GitHub moves ubuntu-latest to a new release, an old cache links against
       # the new libraries and fails on removed functions, so key on the version.
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
-      - name: Cache cargo build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: ${{ runner.os }}-${{ env.FFMPEG_KEY }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          # `test` and `db-compat` build the same --all-features targets, the
+          # parity jobs another set: each group shares one dependency cache.
+          shared-key: tests
+          key: ${{ env.FFMPEG_KEY }}
 
       - name: Setup test databases
         run: |
@@ -145,7 +135,7 @@ jobs:
       # leak regardless of age — hence `--max-age-secs 0`.
       - name: Check for leaked fixture rows
         if: always()
-        run: cargo run --locked --bin fixture-doctor -- --max-age-secs 0
+        run: cargo run --locked --all-features --bin fixture-doctor -- --max-age-secs 0
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
 
@@ -203,23 +193,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
       # Build caches hold objects compiled against this runner's FFmpeg. When
       # GitHub moves ubuntu-latest to a new release, an old cache links against
       # the new libraries and fails on removed functions, so key on the version.
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
-      - name: Cache cargo build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: ${{ runner.os }}-${{ env.FFMPEG_KEY }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          # `test` and `db-compat` build the same --all-features targets, the
+          # parity jobs another set: each group shares one dependency cache.
+          shared-key: tests
+          key: ${{ env.FFMPEG_KEY }}
 
       # MySQL 8 logs binary by default and then refuses ZoneMinder's triggers
       # from a user without SUPER. ZoneMinder's installer loads the schema as
@@ -331,16 +317,10 @@ jobs:
           tool: cargo-llvm-cov
 
       - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo index
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
+          # Registry only: the instrumented build isn't worth caching.
+          cache-targets: "false"
 
       - name: Setup test databases
         run: |
@@ -477,23 +457,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
       # Build caches hold objects compiled against this runner's FFmpeg. When
       # GitHub moves ubuntu-latest to a new release, an old cache links against
       # the new libraries and fails on removed functions, so key on the version.
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
-      - name: Cache cargo build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: ${{ runner.os }}-${{ env.FFMPEG_KEY }}-cargo-parity-${{ hashFiles('**/Cargo.lock') }}
+          # `test` and `db-compat` build the same --all-features targets, the
+          # parity jobs another set: each group shares one dependency cache.
+          shared-key: parity
+          key: ${{ env.FFMPEG_KEY }}
 
       - name: Verify generated migrations are in sync with their generators
         run: |
@@ -556,23 +532,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
       # Build caches hold objects compiled against this runner's FFmpeg. When
       # GitHub moves ubuntu-latest to a new release, an old cache links against
       # the new libraries and fails on removed functions, so key on the version.
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
-      - name: Cache cargo build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: ${{ runner.os }}-${{ env.FFMPEG_KEY }}-cargo-parity-${{ hashFiles('**/Cargo.lock') }}
+          # `test` and `db-compat` build the same --all-features targets, the
+          # parity jobs another set: each group shares one dependency cache.
+          shared-key: parity
+          key: ${{ env.FFMPEG_KEY }}
 
       - name: Run Postgres schema check
         env:
@@ -621,23 +593,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
       # Build caches hold objects compiled against this runner's FFmpeg. When
       # GitHub moves ubuntu-latest to a new release, an old cache links against
       # the new libraries and fails on removed functions, so key on the version.
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
-      - name: Cache cargo build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: target
-          key: ${{ runner.os }}-${{ env.FFMPEG_KEY }}-cargo-parity-${{ hashFiles('**/Cargo.lock') }}
+          # `test` and `db-compat` build the same --all-features targets, the
+          # parity jobs another set: each group shares one dependency cache.
+          shared-key: parity
+          key: ${{ env.FFMPEG_KEY }}
 
       - name: Run upgrade parity from ${{ matrix.zm_version }}
         env:
