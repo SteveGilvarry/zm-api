@@ -10,6 +10,15 @@ recognisable path forward.
 
 ### Added
 
+- **A stable id for the install.** `GET /api/v3/system/identity` returns
+  `install_id`, a UUID that stays the same across restarts, upgrades, a change
+  of address or port, and a move to a new host with the same database. Every
+  server of a multi-server install reports the same one, and any signed-in
+  user can read it. It is for clients that must recognise a server they have
+  already set up, such as Home Assistant's unique id (#226). zm-api stores
+  nothing new for it: the id is derived, one way, from ZoneMinder's
+  `ZM_TELEMETRY_UUID`, which zm-api creates if the install has none.
+
 - **ONVIF event notes and tags, as zmc 1.39.57 writes them.** zm-api's ONVIF
   listener now notes what the camera says it detected rather than the raw
   topic (`TPSmartEventDetector/TPSmartEvent IsPeople (MyTPSmartEventDetectorRule)`
