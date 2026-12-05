@@ -108,7 +108,7 @@ mod tests {
             .into_connection();
         let state = AppState::for_test_with_db(db);
         let err = get_by_id(&state, 9).await.expect_err("should err");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     #[tokio::test]
@@ -132,7 +132,7 @@ mod tests {
         )
         .await
         .expect_err("should err");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     #[tokio::test]
@@ -145,7 +145,7 @@ mod tests {
             .into_connection();
         let state = AppState::for_test_with_db(db);
         let err = delete(&state, 1).await.expect_err("should err");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     fn mk(id: u16, name: &str) -> StorageModel {
