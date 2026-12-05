@@ -52,11 +52,14 @@ impl MigrationTrait for Migration {
         // strict mode off, where MySQL drops the default with a warning, so
         // its `Monitors.Device tinytext NOT NULL default ''` has none there.
         // Create the same table: leave the default out on MySQL.
-        let no_text_defaults = backend == DatabaseBackend::MySql && !is_mariadb(manager).await?;
+        let no_text_defaults = backend == DatabaseBackend::MySql
+            && !crate::migration::mysql_compat::is_mariadb(manager).await?;
         for (_name, table_fn) in tables::all_tables() {
             let table = table_fn(backend);
             if no_text_defaults {
-                let sql = without_text_defaults(&table.to_string(MysqlQueryBuilder));
+                let sql = crate::migration::mysql_compat::without_text_defaults(
+                    &table.to_string(MysqlQueryBuilder),
+                );
                 manager.get_connection().execute_unprepared(&sql).await?;
             } else {
                 manager.create_table(table).await?;
@@ -124,73 +127,5 @@ impl MigrationTrait for Migration {
             }
         }
         Ok(())
-    }
-}
-
-/// Whether a MySQL-protocol server is MariaDB, from `VERSION()`
-/// ("11.8.2-MariaDB-ubu2404" against MySQL's "8.4.3").
-async fn is_mariadb(manager: &SchemaManager<'_>) -> Result<bool, DbErr> {
-    let row = manager
-        .get_connection()
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::MySql,
-            "SELECT VERSION() AS v",
-        ))
-        .await?;
-    let version = row
-        .and_then(|r| r.try_get::<String>("", "v").ok())
-        .unwrap_or_default();
-    Ok(version.to_ascii_lowercase().contains("mariadb"))
-}
-
-/// `CREATE TABLE` SQL with the literal default taken off every TEXT, BLOB
-/// and JSON column.
-fn without_text_defaults(sql: &str) -> String {
-    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-        regex::Regex::new(
-            r"(?i)(\b(?:tiny|medium|long)?(?:text|blob)\b|\bjson\b)((?:\s+NOT)?\s+NULL)?\s+DEFAULT\s+'(?:[^'\\]|\\.|'')*'",
-        )
-        .expect("a valid pattern")
-    });
-    RE.replace_all(sql, "$1$2").into_owned()
-}
-
-#[cfg(test)]
-mod text_default_tests {
-    use super::*;
-
-    /// The one such column in ZoneMinder's schema, as sea-query renders it.
-    #[test]
-    fn monitors_device_loses_its_default_and_nothing_else_changes() {
-        let (_, monitors) = tables::all_tables()
-            .into_iter()
-            .find(|(name, _)| *name == "Monitors")
-            .expect("a Monitors table");
-        let sql = monitors(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
-        assert!(
-            sql.contains("`Device` tinytext NOT NULL DEFAULT ''"),
-            "{sql}"
-        );
-
-        let out = without_text_defaults(&sql);
-        assert!(out.contains("`Device` tinytext NOT NULL,"), "{out}");
-        assert_eq!(
-            out,
-            sql.replace(
-                "`Device` tinytext NOT NULL DEFAULT ''",
-                "`Device` tinytext NOT NULL"
-            )
-        );
-    }
-
-    #[test]
-    fn other_defaults_are_kept() {
-        let sql = "CREATE TABLE `T` ( `A` varchar(8) NOT NULL DEFAULT 'text', \
-                   `B` text DEFAULT 'x', `C` longblob NULL DEFAULT '', `D` int DEFAULT 0 )";
-        assert_eq!(
-            without_text_defaults(sql),
-            "CREATE TABLE `T` ( `A` varchar(8) NOT NULL DEFAULT 'text', \
-             `B` text, `C` longblob NULL, `D` int DEFAULT 0 )"
-        );
     }
 }
