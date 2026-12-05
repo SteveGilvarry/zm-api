@@ -120,6 +120,17 @@ async fn config_value(conn: &DatabaseConnection, name: &str) -> Result<Option<St
         .filter(|v| !v.is_empty()))
 }
 
+/// Those of `names` that `seaql_migrations` does not hold yet.
+async fn unrecorded(conn: &DatabaseConnection, names: Vec<String>) -> Result<Vec<String>, DbErr> {
+    let mut missing = Vec::new();
+    for name in names {
+        if !migration_recorded(conn, &name).await? {
+            missing.push(name);
+        }
+    }
+    Ok(missing)
+}
+
 /// Record `names` as applied in `seaql_migrations` without running them.
 pub async fn record_applied(conn: &DatabaseConnection, names: &[String]) -> Result<(), DbErr> {
     Migrator::install(conn).await?;
@@ -171,9 +182,10 @@ pub(crate) async fn detect_version(conn: &DatabaseConnection) -> Result<Option<S
 }
 
 /// Stamp an existing ZoneMinder schema with the migrations it embodies, so
-/// `Migrator::up` runs only what is newer. Returns true when a stamp was
-/// recorded; false when the database is fresh (let the baseline run) or
-/// already stamped. Errors when the schema is older than the baseline or
+/// `Migrator::up` runs only what is newer. Returns true when a first stamp
+/// was recorded; false when the database is fresh (let the baseline run) or
+/// already stamped. An already stamped database is brought up to date with
+/// any upgrade ZoneMinder has made since. Errors when the schema is older than the baseline or
 /// its version cannot be determined. A schema newer than the latest mirrored
 /// version is stamped with everything known.
 pub async fn stamp_baseline_if_schema_current(conn: &DatabaseConnection) -> Result<bool, DbErr> {
@@ -181,7 +193,24 @@ pub async fn stamp_baseline_if_schema_current(conn: &DatabaseConnection) -> Resu
         return Ok(false); // fresh database: let the baseline run
     }
     if migration_recorded(conn, BASELINE_VERSION).await? {
-        return Ok(false); // already stamped or applied
+        // Stamped on an earlier start. ZoneMinder's own packages may have
+        // upgraded the schema since, and it then embodies mirrors that were
+        // pending at the time. Record those, or `up` would run them over
+        // ZoneMinder's work: 1.39.26 for one replaces the trigger set.
+        // zm-api's mirrors never write ZM_DYN_DB_VERSION, so the version is
+        // ZoneMinder's own word for what the schema holds.
+        if let Some(version) = detect_version(conn).await? {
+            let missing = unrecorded(conn, migrations_embodied_by(&version)).await?;
+            if !missing.is_empty() {
+                info!(
+                    "ZoneMinder upgraded the schema to {version}; recording {} migrations \
+                     it now embodies",
+                    missing.len()
+                );
+                record_applied(conn, &missing).await?;
+            }
+        }
+        return Ok(false);
     }
     let Some(version) = detect_version(conn).await? else {
         return Err(DbErr::Custom(
@@ -277,6 +306,22 @@ mod tests {
         assert!(!stamp_baseline_if_schema_current(&conn)
             .await
             .expect("second stamp is a no-op"));
+
+        // ZoneMinder upgrades the schema after the first stamp: forget a
+        // mirror the schema embodies and the next start records it again
+        // without running it.
+        let last = upstream::migration_name(upstream::VERSIONS.last().expect("a mirror"));
+        conn.execute_unprepared(&format!(
+            "DELETE FROM seaql_migrations WHERE version = '{last}'"
+        ))
+        .await
+        .expect("forget the last mirror");
+        assert!(!migration_recorded(&conn, &last).await.expect("lookup"));
+        assert!(!stamp_baseline_if_schema_current(&conn)
+            .await
+            .expect("catch-up"));
+        assert!(migration_recorded(&conn, &last).await.expect("lookup"));
+
         Migrator::up(&conn, None)
             .await
             .expect("remaining migrations apply cleanly");

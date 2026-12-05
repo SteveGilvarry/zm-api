@@ -349,6 +349,15 @@ recognisable path forward.
 
 ### Fixed
 
+- **Migrations no longer fail at every start on MySQL.** `zm_1_39_26` sent its
+  trigger statements over the prepared statement protocol, which MySQL
+  refuses with error 1295, so the chain stopped there and nothing after it
+  was applied. They now go as plain statements. zm-api also no longer tries
+  to run a mirrored update over a schema ZoneMinder's own packages have
+  already upgraded: at each start it records the updates the schema's
+  version says it holds. CI runs the migration chain on MySQL 8.4 as well as
+  MariaDB (#312).
+
 - **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
   the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then
   refuses an insert that leaves the column out. zm-api now always sends it.
