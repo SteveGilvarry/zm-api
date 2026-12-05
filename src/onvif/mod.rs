@@ -20,6 +20,8 @@ pub mod device;
 #[cfg(feature = "onvif-discovery")]
 pub mod discovery;
 #[cfg(feature = "onvif-events")]
+pub mod event_words;
+#[cfg(feature = "onvif-events")]
 pub mod events;
 #[cfg(feature = "onvif-media")]
 pub mod media;

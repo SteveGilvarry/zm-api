@@ -10,6 +10,17 @@ recognisable path forward.
 
 ### Added
 
+- **ONVIF event notes and tags, as zmc 1.39.57 writes them.** zm-api's ONVIF
+  listener now notes what the camera says it detected rather than the raw
+  topic (`TPSmartEventDetector/TPSmartEvent IsPeople (MyTPSmartEventDetectorRule)`
+  instead of `tns1:RuleEngine/TPSmartEventDetector/TPSmartEvent`), and on
+  monitors with `onvif_event_tags` on it tags the event with the object
+  classes the alarm names, matched against `AI_Object_Classes` names and
+  aliases (Reolink `PeopleDetect`, Tapo `IsPeople`, Ajax `ClassTypes=Human
+  Vehicle`), else with the topic's last segment. A port of ZoneMinder's
+  `ONVIFEventNote` / `ONVIFEventTags`, tested with ZoneMinder's own cases.
+  Filters matching the old raw-topic notes need updating.
+
 - **Scheduled tasks and scheduled monitor actions, run by cron as
   ZoneMinder 1.39.42/43 runs them.** `/api/v3/cron-jobs` (CRUD, System View to
   read and System Edit to change) manages `CronJobs`, and monitor actions take
@@ -328,6 +339,11 @@ recognisable path forward.
   `--force` takes over despite a failed check.
 
 ### Fixed
+
+- **The ONVIF listener can record events on strict-mode MySQL.** Its event
+  insert left out `Events.StateId`, which is NOT NULL with no default, so on
+  ZoneMinder's default SQL mode every ONVIF alarm event failed to save. It now
+  records the active run state, or 0, as zmc and the events API do.
 
 - **The retention reaper and the maintenance audit no longer act on another
   server's storage.** On a multi-server install they ran against every

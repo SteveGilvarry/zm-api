@@ -24,7 +24,7 @@
 //! `Unsubscribe` calls must target — *not* the Events service XAddr. The loop
 //! threads that address explicitly, exactly as [`EventsClient`] requires.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ use tracing::{debug, error, info, instrument, warn};
 use crate::daemon::manager::DaemonManager;
 use crate::entity::events;
 use crate::onvif::error::OnvifError;
+use crate::onvif::event_words::{self, TagNames};
 use crate::onvif::events::{EventsClient, NotificationMessage, PullPointSubscription};
 use crate::repo::events as events_repo;
 use crate::server::state::AppState;
@@ -96,25 +97,47 @@ impl Default for OnvifEventListenerConfig {
 /// spawner, whose span would close immediately.
 pub fn spawn_monitor_event_listener(
     state: AppState,
-    monitor_id: u32,
-    monitor_name: String,
-    alarm_cause: String,
+    monitor: ListenedMonitor,
     client: EventsClient,
     manager: Arc<DaemonManager>,
     config: OnvifEventListenerConfig,
 ) -> JoinHandle<()> {
+    let ListenedMonitor {
+        id: monitor_id,
+        name: monitor_name,
+        alarm_cause,
+        onvif_event_tags,
+    } = monitor;
     tokio::spawn(async move {
+        // Read once, as zmc reads them when its ONVIF session starts.
+        let tag_names = if onvif_event_tags {
+            Some(load_tag_names(&state).await)
+        } else {
+            None
+        };
         let listener = MonitorEventListener {
             state,
             monitor_id,
             monitor_name,
             alarm_cause,
+            tag_names,
             client,
             manager,
             config,
         };
         listener.run().await;
     })
+}
+
+/// The monitor a listener records events for.
+#[derive(Debug, Clone)]
+pub struct ListenedMonitor {
+    pub id: u32,
+    pub name: String,
+    /// `Cause` for its events: `ONVIF_Alarm_Text`, else a generic label.
+    pub alarm_cause: String,
+    /// `ONVIF_Event_Tags`: tag events with the object classes alarms name.
+    pub onvif_event_tags: bool,
 }
 
 /// Owns the state for one monitor's PullPoint loop.
@@ -125,9 +148,94 @@ struct MonitorEventListener {
     /// `Cause` written on opened ZM events (the monitor's `ONVIF_Alarm_Text`,
     /// falling back to a generic label).
     alarm_cause: String,
+    /// The object class names and aliases alarms are tagged from, when the
+    /// monitor has `ONVIF_Event_Tags` on (ZoneMinder 1.39.57); `None` when off.
+    tag_names: Option<TagNames>,
     client: EventsClient,
     manager: Arc<DaemonManager>,
     config: OnvifEventListenerConfig,
+}
+
+/// `AI_Object_Classes` names and aliases, the words ONVIF alarms are matched
+/// against. On a database from before `Aliases` (1.39.57) the read fails and
+/// alarms are tagged with their topic, as zmc does.
+async fn load_tag_names(state: &AppState) -> TagNames {
+    use crate::entity::ai_object_classes::{Column, Entity};
+    use sea_orm::{EntityTrait, QueryOrder};
+    let mut names = TagNames::new();
+    match Entity::find()
+        .order_by_asc(Column::Id)
+        .all(state.db())
+        .await
+    {
+        Ok(classes) => {
+            for c in classes {
+                event_words::add_tag_names(
+                    &mut names,
+                    &c.class_name,
+                    c.aliases.as_deref().unwrap_or(""),
+                );
+            }
+            debug!("ONVIF: {} object names to tag events with", names.len());
+        }
+        Err(e) => {
+            warn!("ONVIF: no object classes to tag events with ({e}); tagging with the topic")
+        }
+    }
+    names
+}
+
+/// Insert the `Events` row for a rising ONVIF alarm on `monitor_id`, returning
+/// its id: named `ONVIF-<monitor>-<time>`, `Cause` the monitor's alarm text, and
+/// the note zmc 1.39.57 writes for the same message.
+///
+/// `StateId` is NOT NULL with no default, so (as zmc and the events API do) it
+/// is the run state in effect, or 0 with none active. Without it every insert
+/// failed on a MySQL in strict mode, ZoneMinder's default, and the listener
+/// recorded no events at all.
+pub async fn insert_alarm_event(
+    db: &sea_orm::DatabaseConnection,
+    monitor_id: u32,
+    alarm_cause: &str,
+    msg: &NotificationMessage,
+) -> Result<u64, crate::error::AppError> {
+    use crate::entity::states;
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+    let start = parse_utc(msg.utc_time.as_deref()).unwrap_or_else(crate::util::time::utc_now);
+    let state_id = states::Entity::find()
+        .filter(states::Column::IsActive.eq(1))
+        .one(db)
+        .await?
+        .map_or(0, |s| s.id);
+    let saved = events::ActiveModel {
+        monitor_id: Set(monitor_id),
+        name: Set(format!(
+            "ONVIF-{}-{}",
+            monitor_id,
+            start.strftime("%Y%m%d%H%M%S")
+        )),
+        cause: Set(Some(alarm_cause.to_string())),
+        start_date_time: Set(Some(crate::util::time::db_datetime(start))),
+        state_id: Set(state_id),
+        // What the camera says it detected, as zmc writes it (1.39.57).
+        notes: Set(Some(event_words::event_note(
+            msg.topic.as_deref().unwrap_or(""),
+            &msg.data,
+            rule(msg),
+        ))),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
+    Ok(saved.id)
+}
+
+/// The `Rule` the camera names in the message's Source, for the note.
+fn rule(msg: &NotificationMessage) -> &str {
+    msg.source
+        .iter()
+        .find(|i| i.name == "Rule")
+        .map_or("", |i| i.value.as_str())
 }
 
 impl MonitorEventListener {
@@ -282,6 +390,7 @@ impl MonitorEventListener {
                 match self.open_event(msg).await {
                     Ok(event_id) => {
                         tracker.set_open(key, event_id);
+                        self.tag(event_id, msg, tracker).await;
                         info!(
                             monitor_id = self.monitor_id,
                             event_id,
@@ -316,31 +425,54 @@ impl MonitorEventListener {
                     }
                 }
             }
-            // Repeated same-state notifications (e.g. periodic "still active")
-            // are no-ops — the event stays open / stays closed.
+            // A repeated "still active" keeps the event open, and may name an
+            // object the first did not (ClassTypes "Human" then "Human
+            // Vehicle"): zmc tags its event on every alarm frame, so this
+            // adds what is new.
+            (true, true) => {
+                if let Some(event_id) = tracker.open_event(&key) {
+                    self.tag(event_id, msg, tracker).await;
+                }
+            }
+            // Repeated "inactive" while closed: nothing to do.
             _ => {}
         }
     }
 
     /// Insert a new ZM `Events` row for an opened alarm, returning its id.
     async fn open_event(&self, msg: &NotificationMessage) -> Result<u64, crate::error::AppError> {
-        let start = parse_utc(msg.utc_time.as_deref()).unwrap_or_else(crate::util::time::utc_now);
+        insert_alarm_event(self.state.db(), self.monitor_id, &self.alarm_cause, msg).await
+    }
 
-        let active = events::ActiveModel {
-            monitor_id: Set(self.monitor_id),
-            name: Set(format!(
-                "ONVIF-{}-{}",
-                self.monitor_id,
-                start.strftime("%Y%m%d%H%M%S")
-            )),
-            cause: Set(Some(self.alarm_cause.clone())),
-            start_date_time: Set(Some(crate::util::time::db_datetime(start))),
-            notes: Set(msg.topic.clone()),
-            ..Default::default()
+    /// Tag `event_id` with the object classes `msg` names, when the monitor
+    /// tags ONVIF events. Each tag once per event; a failure is logged and
+    /// leaves the event as it is.
+    async fn tag(&self, event_id: u64, msg: &NotificationMessage, tracker: &mut AlarmTracker) {
+        let Some(names) = &self.tag_names else {
+            return;
         };
-
-        let saved = events_repo::create(&self.state, active).await?;
-        Ok(saved.id)
+        let tags = event_words::event_tags(msg.topic.as_deref().unwrap_or(""), &msg.data, names);
+        let assigned = parse_utc(msg.utc_time.as_deref())
+            .map(crate::util::time::civil_utc)
+            .unwrap_or_else(jiff::Timestamp::now);
+        for tag in tracker.untagged(event_id, tags) {
+            match crate::repo::events_tags::tag_event_by_name(
+                self.state.db(),
+                event_id,
+                &tag,
+                assigned,
+            )
+            .await
+            {
+                Ok(_) => debug!(
+                    monitor_id = self.monitor_id,
+                    event_id, tag, "tagged ONVIF event"
+                ),
+                Err(e) => {
+                    warn!(monitor_id = self.monitor_id, event_id, tag, error = %e, "could not tag ONVIF event")
+                }
+            }
+        }
     }
 
     /// Close an open ZM `Events` row: set its end time and length.
@@ -384,16 +516,30 @@ impl MonitorEventListener {
     }
 }
 
-/// Tracks which alarm topics currently have an open ZM event, keyed by topic.
+/// Tracks which alarm topics currently have an open ZM event, keyed by topic,
+/// and the tags each open event already has.
 struct AlarmTracker {
     open: HashMap<String, u64>,
+    tagged: HashMap<u64, HashSet<String>>,
 }
 
 impl AlarmTracker {
     fn new() -> Self {
         Self {
             open: HashMap::new(),
+            tagged: HashMap::new(),
         }
+    }
+
+    fn open_event(&self, key: &str) -> Option<u64> {
+        self.open.get(key).copied()
+    }
+
+    /// The tags in `tags` that event `event_id` does not have yet, now
+    /// recorded as having them.
+    fn untagged(&mut self, event_id: u64, tags: Vec<String>) -> Vec<String> {
+        let had = self.tagged.entry(event_id).or_default();
+        tags.into_iter().filter(|t| had.insert(t.clone())).collect()
     }
 
     fn is_open(&self, key: &str) -> bool {
@@ -405,7 +551,9 @@ impl AlarmTracker {
     }
 
     fn take_open(&mut self, key: &str) -> Option<u64> {
-        self.open.remove(key)
+        let id = self.open.remove(key)?;
+        self.tagged.remove(&id);
+        Some(id)
     }
 }
 
@@ -472,6 +620,42 @@ mod tests {
         // boolean states this listener keys on.
         assert_eq!(motion(true, "t").alarm_active(), Some(true));
         assert_eq!(motion(false, "t").alarm_active(), Some(false));
+    }
+
+    #[test]
+    fn each_tag_goes_on_an_event_once_and_is_forgotten_when_it_closes() {
+        let mut t = AlarmTracker::new();
+        let topic = "tns1:RuleEngine/ObjectDetection/Object";
+        t.set_open(topic.to_string(), 7);
+        assert_eq!(t.open_event(topic), Some(7));
+        assert_eq!(t.untagged(7, vec!["person".into()]), ["person"]);
+        // A later message names a vehicle too: only that is new.
+        assert_eq!(
+            t.untagged(7, vec!["person".into(), "vehicle".into()]),
+            ["vehicle"]
+        );
+        assert!(t.untagged(7, vec!["vehicle".into()]).is_empty());
+        assert_eq!(t.take_open(topic), Some(7));
+        assert!(!t.tagged.contains_key(&7));
+    }
+
+    #[test]
+    fn the_rule_comes_from_the_source_item_named_rule() {
+        let msg = NotificationMessage {
+            source: vec![
+                SimpleItem {
+                    name: "VideoSourceConfigurationToken".into(),
+                    value: "vs1".into(),
+                },
+                SimpleItem {
+                    name: "Rule".into(),
+                    value: "MyTPSmartEventDetectorRule".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(rule(&msg), "MyTPSmartEventDetectorRule");
+        assert_eq!(rule(&NotificationMessage::default()), "");
     }
 
     #[test]

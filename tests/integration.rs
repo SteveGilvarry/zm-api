@@ -78,6 +78,7 @@ mod it_network;
 mod it_notifications;
 mod it_object_types;
 mod it_ondemand;
+mod it_onvif_event_tags;
 mod it_passive_daemon_control;
 mod it_ptz;
 mod it_ptz_bridge;
