@@ -29204,7 +29204,8 @@
           "end_time": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/DateTimeWrapper"
+                "$ref": "#/components/schemas/DateTimeWrapper",
+                "description": "End of the time window. Alone, it returns events that ended at or\nbefore it. See `start_time` for the two together."
               },
               {
                 "type": "null"
@@ -29275,7 +29276,8 @@
           "start_time": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/DateTimeWrapper"
+                "$ref": "#/components/schemas/DateTimeWrapper",
+                "description": "Start of the time window. Alone, it returns events that started at or\nafter it. With `end_time`, the two make a window and every event that\noverlaps it is returned, including one still recording."
               },
               {
                 "type": "null"
@@ -35113,7 +35115,8 @@
           "EventTag",
           "EventSummary",
           "Event",
-          "CronJob"
+          "CronJob",
+          "Server"
         ]
       },
       "RolePermissionResponse": {

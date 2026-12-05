@@ -123,12 +123,27 @@ fn filtered(options: &EventQueryOptions) -> Select<Events> {
         query = query.filter(events::Column::MonitorId.eq(monitor_id));
     }
 
-    if let Some(start) = options.start_time {
-        query = query.filter(events::Column::StartDateTime.gte(start));
-    }
-
-    if let Some(end) = options.end_time {
-        query = query.filter(events::Column::EndDateTime.lte(end));
+    match (options.start_time, options.end_time) {
+        // A window: every event that overlaps it. An event still recording
+        // has no end yet and counts as running past the window (#306). A
+        // timeline asks for a window and needs the bar for that event, and
+        // for one that began before the window and ends inside it.
+        (Some(start), Some(end)) => {
+            query = query.filter(events::Column::StartDateTime.lte(end)).filter(
+                Condition::any()
+                    .add(events::Column::EndDateTime.gte(start))
+                    .add(events::Column::EndDateTime.is_null()),
+            );
+        }
+        // One bound alone keeps its plain meaning: started at or after, or
+        // ended at or before.
+        (Some(start), None) => {
+            query = query.filter(events::Column::StartDateTime.gte(start));
+        }
+        (None, Some(end)) => {
+            query = query.filter(events::Column::EndDateTime.lte(end));
+        }
+        (None, None) => {}
     }
 
     if let Some(min_frames) = options.alarm_frames_min {

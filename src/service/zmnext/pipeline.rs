@@ -30,7 +30,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::configure::zmnext::PipelineConfig;
-use crate::entity::sea_orm_active_enums::{Function, ZoneType};
+use crate::entity::sea_orm_active_enums::{Function, Units, ZoneType};
 use crate::entity::zones;
 
 /// Split any RTSP userinfo out of `url`, returning `(clean_url, credentials)`.
@@ -130,6 +130,9 @@ pub struct ZoneSpec {
     pub zm_type: String,
     pub min_pixel_threshold: Option<u16>,
     pub max_pixel_threshold: Option<u16>,
+    /// `coords` are 0-100 of the frame (`Zones.Units = 'Percent'`, what
+    /// ZoneMinder 1.37 and later store), not pixels.
+    pub percent: bool,
 }
 
 /// Map a ZoneMinder `ZoneType` to the string the zm-next `zones` plugin expects.
@@ -148,18 +151,46 @@ fn zone_type_str(t: &ZoneType) -> &'static str {
 /// (disabled). Detection zones and `Privacy` zones are both kept: the generator
 /// routes detection zones to the `zones`/detect stage and `Privacy` zones to a
 /// `privacy_mask` stage ([`privacy_regions`]).
-pub fn zone_specs_from_models(zones: &[zones::Model]) -> Vec<ZoneSpec> {
+///
+/// Percent coordinates become pixels of the `width` x `height` frame here,
+/// because the `zones` and `privacy_mask` plugins read pixels only. With no
+/// frame size known (0) they stay percent: `decode_detect` takes those with
+/// `"units": "percent"`, and [`privacy_regions`] leaves such a zone out.
+pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -> Vec<ZoneSpec> {
     zones
         .iter()
         .filter(|z| !matches!(z.r#type, ZoneType::Inactive))
-        .map(|z| ZoneSpec {
-            name: z.name.clone(),
-            coords: z.coords.clone(),
-            zm_type: zone_type_str(&z.r#type).to_string(),
-            min_pixel_threshold: z.min_pixel_threshold,
-            max_pixel_threshold: z.max_pixel_threshold,
+        .map(|z| {
+            let percent = matches!(z.units, Units::Percent);
+            let sized = width > 0 && height > 0;
+            let coords = if percent && sized {
+                percent_to_pixels(&z.coords, width, height)
+            } else {
+                z.coords.clone()
+            };
+            ZoneSpec {
+                name: z.name.clone(),
+                coords,
+                zm_type: zone_type_str(&z.r#type).to_string(),
+                min_pixel_threshold: z.min_pixel_threshold,
+                max_pixel_threshold: z.max_pixel_threshold,
+                percent: percent && !sized,
+            }
         })
         .collect()
+}
+
+/// Rewrite a percent `Coords` string as whole pixels of the frame.
+fn percent_to_pixels(coords: &str, width: u32, height: u32) -> String {
+    parse_coords(coords)
+        .into_iter()
+        .map(|[x, y]| {
+            let px = (x / 100.0 * f64::from(width)).round();
+            let py = (y / 100.0 * f64::from(height)).round();
+            format!("{px},{py}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Build the pipeline JSON document for one monitor.
@@ -583,13 +614,17 @@ fn translate_zones(zones: &[ZoneSpec]) -> Vec<Value> {
             if points.is_empty() {
                 return None;
             }
-            Some(json!({
+            let mut zone = json!({
                 "name": z.name,
                 "type": z.zm_type,
-                "points": points,
+                "points": points.into_iter().map(point_json).collect::<Vec<_>>(),
                 "min_pixel_threshold": z.min_pixel_threshold,
                 "max_pixel_threshold": z.max_pixel_threshold,
-            }))
+            });
+            if z.percent {
+                zone["units"] = json!("percent");
+            }
+            Some(zone)
         })
         .collect()
 }
@@ -601,13 +636,21 @@ fn privacy_regions(zones: &[ZoneSpec]) -> Vec<Value> {
         .iter()
         .filter(|z| z.zm_type == "Privacy")
         .filter_map(|z| {
+            if z.percent {
+                // privacy_mask reads pixels, and a percent polygon read as
+                // pixels would mask the wrong corner of the frame.
+                tracing::error!(
+                    "privacy zone {:?} is in percent and the monitor has no frame size; \
+                     it is not masked. Set the monitor's width and height",
+                    z.name
+                );
+                return None;
+            }
             let points = parse_coords(&z.coords);
             if points.is_empty() {
                 return None;
             }
-            Some(Value::Array(
-                points.into_iter().map(|[x, y]| json!([x, y])).collect(),
-            ))
+            Some(Value::Array(points.into_iter().map(point_json).collect()))
         })
         .collect()
 }
@@ -691,7 +734,10 @@ fn build_privacy_transcode_pipeline(
 }
 
 /// Parse ZoneMinder's `Coords` string ("x1,y1 x2,y2 ...") into `[[x,y], ...]`.
-fn parse_coords(coords: &str) -> Vec<[i64; 2]> {
+///
+/// Floats, because percent coordinates carry decimals ("12.50,30.00"). A
+/// whole number still goes out as one, so pixel zones read as before.
+fn parse_coords(coords: &str) -> Vec<[f64; 2]> {
     coords
         .split_whitespace()
         .filter_map(|pair| {
@@ -699,6 +745,19 @@ fn parse_coords(coords: &str) -> Vec<[i64; 2]> {
             Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
         })
         .collect()
+}
+
+/// One point as JSON. A whole number goes out as an integer, so a pixel
+/// zone is the same document it was before coordinates were floats.
+fn point_json([x, y]: [f64; 2]) -> Value {
+    fn num(v: f64) -> Value {
+        if v.fract() == 0.0 && v.abs() < 1e15 {
+            json!(v as i64)
+        } else {
+            json!(v)
+        }
+    }
+    json!([num(x), num(y)])
 }
 
 /// Split an `mqtt://host:port` (or `host:port`) URL into host + port.
@@ -715,6 +774,7 @@ fn mqtt_host_port(url: Option<&str>) -> Option<(String, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::sea_orm_active_enums::CheckMethod;
 
     fn test_cfg() -> PipelineConfig {
         PipelineConfig {
@@ -779,11 +839,89 @@ mod tests {
     fn parse_coords_handles_polygon_and_garbage() {
         assert_eq!(
             parse_coords("0,0 640,0 640,480 0,480"),
-            vec![[0, 0], [640, 0], [640, 480], [0, 480]]
+            vec![[0.0, 0.0], [640.0, 0.0], [640.0, 480.0], [0.0, 480.0]]
         );
         // Skips malformed pairs, keeps valid ones.
-        assert_eq!(parse_coords("10,20 bad 30,40"), vec![[10, 20], [30, 40]]);
+        assert_eq!(
+            parse_coords("10,20 bad 30,40"),
+            vec![[10.0, 20.0], [30.0, 40.0]]
+        );
         assert!(parse_coords("").is_empty());
+        // #307: percent coordinates have decimals and lost every such point.
+        assert_eq!(
+            parse_coords("12.50,30.00 87.5,30 50,90.25"),
+            vec![[12.5, 30.0], [87.5, 30.0], [50.0, 90.25]]
+        );
+    }
+
+    fn zone_model(units: Units, r#type: ZoneType, coords: &str) -> zones::Model {
+        zones::Model {
+            id: 1,
+            monitor_id: 1,
+            name: "Z".to_string(),
+            r#type,
+            units,
+            num_coords: 0,
+            coords: coords.to_string(),
+            area: 0,
+            alarm_rgb: None,
+            check_method: CheckMethod::Blobs,
+            min_pixel_threshold: None,
+            max_pixel_threshold: None,
+            min_alarm_pixels: None,
+            max_alarm_pixels: None,
+            filter_x: None,
+            filter_y: None,
+            min_filter_pixels: None,
+            max_filter_pixels: None,
+            min_blob_pixels: None,
+            max_blob_pixels: None,
+            min_blobs: None,
+            max_blobs: None,
+            overload_frames: 0,
+            extend_alarm_frames: 0,
+            object_coords: None,
+        }
+    }
+
+    /// #307: a percent zone reaches the worker as pixels of the monitor's
+    /// frame, for detection zones and privacy regions alike.
+    #[test]
+    fn percent_zones_become_pixels_of_the_frame() {
+        let models = [
+            zone_model(Units::Percent, ZoneType::Active, "12.50,25.00 50,25 50,75"),
+            zone_model(Units::Percent, ZoneType::Privacy, "0,0 50,0 50,50 0,50"),
+            zone_model(Units::Pixels, ZoneType::Active, "0,0 640,0 640,480"),
+        ];
+        let specs = zone_specs_from_models(&models, 1920, 1080);
+        assert!(specs.iter().all(|z| !z.percent));
+
+        let zones = translate_zones(&specs);
+        assert_eq!(
+            zones[0]["points"],
+            json!([[240, 270], [960, 270], [960, 810]])
+        );
+        assert!(zones[0].get("units").is_none());
+        assert_eq!(zones[1]["points"], json!([[0, 0], [640, 0], [640, 480]]));
+        assert_eq!(
+            privacy_regions(&specs),
+            vec![json!([[0, 0], [960, 0], [960, 540], [0, 540]])]
+        );
+    }
+
+    /// With no frame size the points stay percent and say so. A privacy
+    /// zone is left out, since privacy_mask reads pixels only.
+    #[test]
+    fn percent_zones_without_a_frame_size_keep_their_units() {
+        let models = [
+            zone_model(Units::Percent, ZoneType::Active, "12.50,25.00 50,25 50,75"),
+            zone_model(Units::Percent, ZoneType::Privacy, "0,0 50,0 50,50 0,50"),
+        ];
+        let specs = zone_specs_from_models(&models, 0, 0);
+        let zones = translate_zones(&specs);
+        assert_eq!(zones[0]["units"], "percent");
+        assert_eq!(zones[0]["points"], json!([[12.5, 25], [50, 25], [50, 75]]));
+        assert!(privacy_regions(&specs).is_empty());
     }
 
     #[test]
@@ -808,6 +946,7 @@ mod tests {
             zm_type: "Active".to_string(),
             min_pixel_threshold: Some(25),
             max_pixel_threshold: None,
+            percent: false,
         }];
         let p = generate_pipeline(
             7,
@@ -969,6 +1108,7 @@ mod tests {
             zm_type: "Privacy".to_string(),
             min_pixel_threshold: None,
             max_pixel_threshold: None,
+            percent: false,
         }];
         let known = super::super::graph::zmnext_plugin_kinds();
         for (zones, cfg, synopsis) in [(&[][..], &mqtt, true), (&privacy[..], &mqtt, false)] {
@@ -1296,6 +1436,7 @@ mod tests {
                 zm_type: "Active".to_string(),
                 min_pixel_threshold: Some(25),
                 max_pixel_threshold: None,
+                percent: false,
             },
             ZoneSpec {
                 name: "Road".to_string(),
@@ -1303,6 +1444,7 @@ mod tests {
                 zm_type: "Preclusive".to_string(),
                 min_pixel_threshold: None,
                 max_pixel_threshold: None,
+                percent: false,
             },
         ];
         let p = compose_pipeline(
@@ -1355,6 +1497,7 @@ mod tests {
                 zm_type: "Active".to_string(),
                 min_pixel_threshold: Some(25),
                 max_pixel_threshold: None,
+                percent: false,
             },
             ZoneSpec {
                 name: "Neighbour".to_string(),
@@ -1362,6 +1505,7 @@ mod tests {
                 zm_type: "Privacy".to_string(),
                 min_pixel_threshold: None,
                 max_pixel_threshold: None,
+                percent: false,
             },
         ];
         let p = generate_pipeline(
@@ -1414,6 +1558,7 @@ mod tests {
             zm_type: "Privacy".to_string(),
             min_pixel_threshold: None,
             max_pixel_threshold: None,
+            percent: false,
         }];
         let p = compose_pipeline(
             1,

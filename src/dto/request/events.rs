@@ -123,10 +123,15 @@ pub struct EventQueryParams {
     #[garde(range(min = 1, max = 1000000))]
     pub monitor_id: Option<u32>,
 
+    /// Start of the time window. Alone, it returns events that started at or
+    /// after it. With `end_time`, the two make a window and every event that
+    /// overlaps it is returned, including one still recording.
     #[schema(example = "2025-04-28T00:00:00Z")]
     #[garde(skip)]
     pub start_time: Option<DateTimeWrapper>,
 
+    /// End of the time window. Alone, it returns events that ended at or
+    /// before it. See `start_time` for the two together.
     #[schema(example = "2025-04-29T23:59:59Z")]
     #[garde(skip)]
     pub end_time: Option<DateTimeWrapper>,

@@ -2235,7 +2235,11 @@ impl DaemonManager {
             }
             None => Vec::new(),
         };
-        let zone_specs = pipeline::zone_specs_from_models(&zones);
+        let zone_specs = pipeline::zone_specs_from_models(
+            &zones,
+            u32::from(monitor.width),
+            u32::from(monitor.height),
+        );
         let events_root = self.zmnext_events_root(monitor).await;
         let mode = pipeline::StoreMode::from_function(&monitor.function);
 
