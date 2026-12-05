@@ -1604,7 +1604,8 @@ pub struct MonitorListParams {
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct MonitorDeleteParams {
-    /// Remove the row instead of marking the monitor deleted. Off by default.
+    /// Remove a monitor already marked deleted, with its events and their
+    /// files. Off by default.
     #[serde(default)]
     pub purge: bool,
 }

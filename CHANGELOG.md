@@ -353,7 +353,13 @@ recognisable path forward.
   which left the monitor's events pointing at an id that no longer existed
   and gave no way back. It now does what ZoneMinder's own delete does: the
   capture process stops, `Deleted` is set, and `PATCH` with `deleted: false`
-  restores the monitor. `?purge=true` removes the row (#318).
+  restores the monitor (#318).
+- **`DELETE /monitors/{id}?purge=true` removes a monitor for good, in two
+  steps.** It removes the monitor, its events and their files, as ZoneMinder's
+  `Monitor::destroy()` does, and it is refused with 409 unless the monitor is
+  already marked deleted. The purge runs in the background and the route
+  answers 202. Events on a storage area another server owns are kept, and
+  the monitor then stays until they are gone.
 - **The supervisor no longer starts `zmc` for a monitor that does not
   capture.** In takeover mode, creating or saving a monitor with Capturing
   None, or one marked deleted, still started a capture process. Daemon

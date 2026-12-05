@@ -1,4 +1,5 @@
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::Json;
 use garde::Validate;
 use tracing::{info, warn};
@@ -203,14 +204,20 @@ pub async fn update_monitor(
     description = "Marks the monitor deleted, as ZoneMinder does: its capture \
         process stops and the row and its events stay. The monitor drops out \
         of `GET /monitors` unless `include_deleted=true`, and `PATCH` with \
-        `deleted: false` restores it. With `purge=true` the row is removed \
-        for good; its events are left for the audit to clear.",
+        `deleted: false` restores it.\n\n\
+        `purge=true` removes a monitor for good, with its events and their \
+        files. It is refused with 409 unless the monitor is already marked \
+        deleted, so it takes two calls to lose anything. The purge runs in \
+        the background and the route answers 202; the monitor is gone from \
+        `GET /monitors?include_deleted=true` when it has finished.",
     params(
         ("id" = u32, Path, description = "Monitor identifier"),
         MonitorDeleteParams
     ),
     responses(
-        (status = 200, description = "Monitor marked deleted, or removed with `purge=true`"),
+        (status = 200, description = "Monitor marked deleted"),
+        (status = 202, description = "Purge started (`purge=true`)"),
+        (status = 409, description = "`purge=true` on a monitor not yet marked deleted", body = AppResponseError),
         (status = 401, description = "Unauthorized - Invalid or missing token", body = AppResponseError),
         (status = 403, description = "Needs Monitors Edit, and Edit on this monitor", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),
@@ -227,7 +234,7 @@ pub async fn delete_monitor(
     Query(params): Query<MonitorDeleteParams>,
     claims: UserClaims,
     scope: MonitorScope,
-) -> AppResult<Json<()>> {
+) -> AppResult<(StatusCode, Json<()>)> {
     // An Edit row on the monitor is not enough to remove it: ZoneMinder's
     // console also wants `canEdit('Monitors')`, the base level (#244).
     if claims.perms.monitors < crate::util::authz::Level::Edit {
@@ -237,7 +244,8 @@ pub async fn delete_monitor(
     }
     info!("Deleting monitor with ID: {id}.");
     match service::monitor::delete(&state, id, &scope, params.purge).await {
-        Ok(_) => Ok(Json(())),
+        Ok(service::monitor::Deleted::Marked) => Ok((StatusCode::OK, Json(()))),
+        Ok(service::monitor::Deleted::PurgeStarted) => Ok((StatusCode::ACCEPTED, Json(()))),
         Err(e) => {
             warn!("Failed to delete monitor: {e:?}.");
             Err(e)
