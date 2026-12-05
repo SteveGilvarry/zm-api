@@ -144,6 +144,9 @@ async fn behind_a_trusted_proxy_each_client_has_its_own_bucket() {
     let app = TestApp::spawn_with(|state| {
         let mut config = (*state.config).clone();
         config.server.middleware.trust_proxy_headers = true;
+        // One token an hour: the 429 asserted after `exhaust` can't be undone
+        // by a refill when the suite is busy (the default is one every 2 s).
+        config.server.middleware.auth_rate_limit_period_secs = 3600;
         state.config = Arc::new(config);
     })
     .await;
@@ -164,6 +167,9 @@ async fn without_trusted_proxies_the_header_changes_nothing() {
     let app = TestApp::spawn_with(|state| {
         let mut config = (*state.config).clone();
         config.server.middleware.trust_proxy_headers = false;
+        // One token an hour: the 429 asserted after `exhaust` can't be undone
+        // by a refill when the suite is busy (the default is one every 2 s).
+        config.server.middleware.auth_rate_limit_period_secs = 3600;
         state.config = Arc::new(config);
     })
     .await;
