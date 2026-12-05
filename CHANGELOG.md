@@ -349,6 +349,19 @@ recognisable path forward.
 
 ### Fixed
 
+- **The Fedora package builds on a 16 GB machine.** Fedora's Rust flags
+  compile each crate as one codegen unit with full debug info, and zm-api's
+  main crate built that way ran rustc out of memory. The rpm spec now asks
+  for sixteen units, cargo's release default and what the other packages
+  already use.
+
+- **zm-api builds against FFmpeg 9.1.** Arch and openSUSE Tumbleweed now
+  ship an FFmpeg whose `libavutil/hwcontext_cuda.h` uses two CUDA types
+  (`CUarray`, `CUDA_ARRAY3D_DESCRIPTOR`) that `ffmpeg-sys-next` 9.0 could not
+  generate bindings for, so the build stopped before any zm-api code
+  compiled. `ffmpeg-next` is now 9.1, which knows them. zm-api does not use
+  CUDA; the header is only read while the bindings are generated.
+
 - **Deleting an event removes the directories it leaves empty.** zm-api
   removed the event's own directory and left the date directory above it
   (`{monitor}/2026-12-05`, or the hour, day, month and year levels of the Deep
