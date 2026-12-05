@@ -5,7 +5,7 @@
 //! Requires the test database at 1.39.57:
 //!   APP_PROFILE=test-db cargo nextest run --test it_zm_1_39_57_fields --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{insert_monitor, unique_name, RowGuard};

@@ -7,7 +7,7 @@
 //! Requires the test database:
 //!   APP_PROFILE=test-db cargo nextest run --test it_cron_jobs --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{unique_name, RowGuard};
