@@ -162,3 +162,28 @@ The flag makes every step reversible:
 
 PTZ and two-way audio for zm-next monitors go through zm-api's ONVIF client
 straight to the camera, **not** the stream socket.
+
+## Open items
+
+### Zone coordinates reach the worker as integers with no units
+
+Found 2026-12-05 while making zones take effect in zm-next's `decode_detect`
+(zm-next PR #6).
+
+`parse_coords` in `src/service/zmnext/pipeline.rs` parses each `Zones.Coords`
+pair as `i64`, and `translate_zones` sends no units. ZoneMinder 1.37 and later
+store zone coordinates as percentages with decimals (`Zones.Units = 'Percent'`,
+for example `12.50,30.00`). A pair with a decimal point fails to parse and is
+dropped, so the zone loses points or disappears. A whole-number percentage
+parses but is read by the worker as pixels, which shrinks the zone into the
+frame's top-left corner.
+
+To fix:
+
+- Parse coordinates as floats.
+- Carry `Zones.Units` into `ZoneSpec` and send `"units": "percent"` on each
+  zone when it is `Percent`. `decode_detect` accepts `units` of `pixels`
+  (default) or `percent`.
+- Privacy regions go through the same parser, so `privacy_mask` needs the same
+  check.
+- Add a unit test with a percent zone that has decimals.
