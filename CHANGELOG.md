@@ -349,6 +349,19 @@ recognisable path forward.
 
 ### Fixed
 
+- **The served UI no longer runs into the rate limiter.** With `[web]` on,
+  zm-web's files went through the same per-IP limiter as the API, and a few
+  page loads spent the shipped budget. The browser then got 429 for script
+  chunks and for the page itself. GET requests for the UI's files are now
+  outside the limiter; API calls are not (#311).
+- **`config.js` is no longer cached for a year.** Only files under `/assets/`
+  are sent as immutable. `config.js` is `no-store` and every other UI file is
+  revalidated (#313).
+- **The default content security policy allows hls.js workers.** It now
+  matches the policy zm-web ships: `worker-src 'self' blob:`, `form-action
+  'self'`, `data:` in `media-src`, and `frame-ancestors 'self'` where it was
+  `'none'` (#313).
+
 - **Creating a monitor without a `device` works on MySQL 9.7.** MySQL drops
   the `''` default ZoneMinder's schema gives `Monitors.Device`, and 9.7 then
   refuses an insert that leaves the column out. zm-api now always sends it.

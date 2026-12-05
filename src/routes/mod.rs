@@ -109,6 +109,22 @@ fn is_api_path(path: &str) -> bool {
     API_PATH_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
+/// A fetch of one of the UI's own files, or of a client-side route that
+/// falls back to `index.html`.
+fn is_web_fetch(method: &axum::http::Method, path: &str) -> bool {
+    matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD) && !is_api_path(path)
+}
+
+/// Requests the general limiter does not count: live HLS fetches, and the
+/// UI's files when this binary serves them. One page load of zm-web fetches
+/// dozens of hashed chunks, so a few navigations spent the shipped budget and
+/// the browser got 429 for scripts and for the page itself (#311). The files
+/// are static and cached; the API calls the page then makes stay limited.
+fn skips_rate_limit(method: &axum::http::Method, path: &str) -> bool {
+    crate::util::rate_limit::is_live_media_fetch(method, path)
+        || (crate::constant::CONFIG.web.enabled && is_web_fetch(method, path))
+}
+
 /// One allowed-origin rule parsed from `ALLOWED_ORIGINS`.
 enum OriginRule {
     /// Exact origin match, e.g. `https://app.example.com`.
@@ -390,7 +406,7 @@ fn apply_common_middleware(
                 Some(crate::util::rate_limit::ExemptLayer::new(
                     GovernorLayer::new(conf)
                         .error_handler(crate::util::rate_limit::too_many_requests),
-                    crate::util::rate_limit::is_live_media_fetch,
+                    skips_rate_limit,
                 ))
             }
             None => {
@@ -922,28 +938,13 @@ async fn web_fallback(
 }
 
 /// Cache and security headers for UI responses.
-///
-/// Fingerprinted assets are immutable and cached hard; `index.html` names the
-/// current asset hashes, so caching it would pin a browser to a stale build and
-/// it is always revalidated.
 fn apply_web_headers(
     response: &mut axum::response::Response,
     path: &str,
     web: &crate::configure::web::WebConfig,
 ) {
     let headers = response.headers_mut();
-
-    let served_index = path == "/"
-        || path.ends_with('/')
-        || path.ends_with(".html")
-        // A client-side route (no file extension) falls back to index.html.
-        || !path.rsplit('/').next().is_some_and(|s| s.contains('.'));
-
-    let cache = if served_index {
-        "no-cache".to_string()
-    } else {
-        format!("public, max-age={}, immutable", web.asset_max_age_secs)
-    };
+    let cache = web_cache_control(path, web.asset_max_age_secs);
     if let Ok(value) = HeaderValue::from_str(&cache) {
         headers.insert(header::CACHE_CONTROL, value);
     }
@@ -955,9 +956,64 @@ fn apply_web_headers(
     }
 }
 
+/// How long a browser may keep a UI file.
+///
+/// Only files under `/assets/` carry a content hash in their name, so only
+/// they are immutable. `config.js` is the UI's runtime configuration and is
+/// never stored: an edit must show on the next load. Everything else,
+/// `index.html` and client-side routes included, has a stable name and is
+/// revalidated each time, which costs a 304.
+fn web_cache_control(path: &str, asset_max_age_secs: u64) -> String {
+    if path.starts_with("/assets/") {
+        format!("public, max-age={asset_max_age_secs}, immutable")
+    } else if path == "/config.js" {
+        "no-store".to_string()
+    } else {
+        "no-cache".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #313: `config.js` and `favicon.ico` were sent as immutable for a year.
+    #[test]
+    fn only_hashed_assets_are_cached_hard() {
+        assert_eq!(
+            web_cache_control("/assets/index-3f9a1c.js", 60),
+            "public, max-age=60, immutable"
+        );
+        assert_eq!(web_cache_control("/config.js", 60), "no-store");
+        for path in [
+            "/",
+            "/index.html",
+            "/events/12",
+            "/favicon.ico",
+            "/manifest.json",
+        ] {
+            assert_eq!(web_cache_control(path, 60), "no-cache", "{path}");
+        }
+    }
+
+    /// #311: the UI's files are outside the limiter, the API is not.
+    #[test]
+    fn ui_files_are_web_fetches_and_api_paths_are_not() {
+        use axum::http::Method;
+        for path in ["/", "/events", "/assets/a-1.js", "/config.js"] {
+            assert!(is_web_fetch(&Method::GET, path), "{path}");
+            assert!(is_web_fetch(&Method::HEAD, path), "{path}");
+            assert!(!is_web_fetch(&Method::POST, path), "{path}");
+        }
+        for path in [
+            "/api/v3/me",
+            "/api/v3/nope",
+            "/swagger-ui",
+            "/api-docs/openapi.json",
+        ] {
+            assert!(!is_web_fetch(&Method::GET, path), "{path}");
+        }
+    }
 
     fn hv(s: &str) -> HeaderValue {
         HeaderValue::from_str(s).unwrap()
