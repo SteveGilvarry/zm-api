@@ -73,7 +73,7 @@ pub async fn start_zoneminder(state: &AppState) -> AppResult<()> {
 /// changes; the fallback used to be zmcontrol.pl, the PTZ script (#157).
 async fn control_zoneminder(state: &AppState, action: &str) -> AppResult<()> {
     info!("{action} ZoneMinder");
-    match Command::new("systemctl")
+    match Command::new(&state.config.daemon.systemctl)
         .arg(action)
         .arg("zoneminder")
         .output()
@@ -118,6 +118,35 @@ fn zmpkg_path(bin_path: &std::path::Path) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Test state must never reach the host's service manager: a superuser
+    /// sweep of the routes once ran `systemctl restart zoneminder` on the
+    /// developer's machine (and `/usr/bin/zmpkg.pl` when that failed). With
+    /// both pointed at a path that doesn't exist, control fails without
+    /// running anything.
+    #[tokio::test]
+    async fn test_state_cannot_control_the_hosts_zoneminder() {
+        let db = MockDatabase::new(DatabaseBackend::MySql).into_connection();
+        let state = AppState::for_test_with_db(db);
+        let daemon = &state.config.daemon;
+        assert_eq!(
+            daemon.systemctl,
+            std::path::Path::new(crate::server::state::TEST_NO_SUCH_BINARY)
+        );
+        assert!(!daemon.systemctl.exists());
+        assert!(!zmpkg_path(&daemon.bin_path).exists());
+        for result in [
+            restart_zoneminder(&state).await,
+            stop_zoneminder(&state).await,
+            start_zoneminder(&state).await,
+        ] {
+            let err = result.expect_err("nothing to run");
+            assert!(
+                matches!(&err, AppError::InternalServerError(m) if m.contains("zmpkg.pl")),
+                "{err:?}"
+            );
+        }
+    }
 
     #[test]
     fn falls_back_to_zmpkg_not_the_ptz_script() {

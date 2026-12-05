@@ -78,6 +78,12 @@ pub struct DaemonConfig {
     /// (default: 30; ZoneMinder's ZM_WATCH_MAX_DELAY defaults to 45)
     #[serde(default = "default_watch_max_delay_seconds")]
     pub watch_max_delay_seconds: u64,
+    /// The `systemctl` that server control runs for `start`/`stop`/`restart
+    /// zoneminder` (default: `systemctl`, found on `PATH`). Tests point it at
+    /// a path that doesn't exist, so they can never drive the host's service
+    /// manager.
+    #[serde(default = "default_systemctl")]
+    pub systemctl: PathBuf,
 }
 
 impl Default for DaemonConfig {
@@ -98,6 +104,7 @@ impl Default for DaemonConfig {
             enable_watchdog: default_enable_watchdog(),
             watch_check_interval_seconds: default_watch_check_interval_seconds(),
             watch_max_delay_seconds: default_watch_max_delay_seconds(),
+            systemctl: default_systemctl(),
         }
     }
 }
@@ -198,6 +205,10 @@ fn default_socket_name() -> String {
 
 fn default_bin_path() -> PathBuf {
     PathBuf::from("/usr/bin")
+}
+
+fn default_systemctl() -> PathBuf {
+    PathBuf::from("systemctl")
 }
 
 fn default_script_path() -> PathBuf {
