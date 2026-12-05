@@ -85,6 +85,8 @@ pub struct Model {
     pub stream_channel: StreamChannel,
     #[sea_orm(column_name = "Go2RTCEnabled")]
     pub go2_rtc_enabled: i8,
+    #[sea_orm(column_name = "Go2RTCDisableBackChannel")]
+    pub go2_rtc_disable_back_channel: i8,
     #[sea_orm(column_name = "JanusEnabled")]
     pub janus_enabled: i8,
     #[sea_orm(column_name = "JanusAudioEnabled")]
@@ -117,6 +119,8 @@ pub struct Model {
     pub onvif_options: String,
     #[sea_orm(column_name = "ONVIF_Event_Listener")]
     pub onvif_event_listener: i8,
+    #[sea_orm(column_name = "ONVIF_Event_Tags")]
+    pub onvif_event_tags: i8,
     #[sea_orm(column_name = "ONVIF_Alarm_Text")]
     pub onvif_alarm_text: Option<String>,
     #[sea_orm(column_name = "use_Amcrest_API")]

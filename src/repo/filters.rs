@@ -119,6 +119,12 @@ pub async fn update(
     if let Some(v) = req.auto_copy_to {
         active.auto_copy_to = Set(v);
     }
+    if let Some(v) = req.auto_tag {
+        active.auto_tag = Set(v);
+    }
+    if let Some(v) = req.auto_tag_id {
+        active.auto_tag_id = Set(v);
+    }
     if let Some(v) = req.update_disk_space {
         active.update_disk_space = Set(v);
     }
@@ -172,6 +178,8 @@ pub async fn create(
         auto_move: Set(req.auto_move.unwrap_or(0)),
         auto_copy: Set(req.auto_copy.unwrap_or(0)),
         auto_copy_to: Set(req.auto_copy_to.unwrap_or(0)),
+        auto_tag: Set(req.auto_tag.unwrap_or(0)),
+        auto_tag_id: Set(req.auto_tag_id.unwrap_or(0)),
         auto_move_to: Set(req.auto_move_to.unwrap_or(0)),
         update_disk_space: Set(req.update_disk_space.unwrap_or(0)),
         background: Set(req.background.unwrap_or(0)),
@@ -218,6 +226,8 @@ mod tests {
             auto_move: 0,
             auto_copy: 0,
             auto_copy_to: 0,
+            auto_tag: 0,
+            auto_tag_id: 0,
             auto_move_to: 0,
             update_disk_space: 0,
             background: 0,

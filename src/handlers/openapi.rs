@@ -61,6 +61,12 @@ use crate::util::claim::UserClaims;
 
         // controls
         crate::handlers::controls::create_control,
+        crate::handlers::cron_jobs::create_cron_job,
+        crate::handlers::cron_jobs::delete_cron_job,
+        crate::handlers::cron_jobs::get_cron_job,
+        crate::handlers::cron_jobs::list_cron_jobs,
+        crate::handlers::cron_jobs::rebuild_crontab,
+        crate::handlers::cron_jobs::update_cron_job,
         crate::handlers::controls::delete_control,
         crate::handlers::controls::get_control,
         crate::handlers::controls::list_controls,
@@ -491,6 +497,12 @@ use crate::util::claim::UserClaims;
 
             // controls
             crate::dto::request::controls::CreateControlRequest,
+            crate::dto::request::cron_jobs::CreateCronJobRequest,
+            crate::dto::request::cron_jobs::UpdateCronJobRequest,
+            crate::dto::response::cron_jobs::CronJobResponse,
+            crate::dto::response::cron_jobs::CronJobSavedResponse,
+            crate::service::crontab::CrontabStatus,
+            crate::service::crontab::CrontabState,
             crate::dto::request::controls::UpdateControlRequest,
             crate::dto::response::controls::ControlResponse,
 
@@ -798,6 +810,7 @@ use crate::util::claim::UserClaims;
         (name = "Config", description = "Config management endpoints"),
         (name = "Control Presets", description = "Monitor control presets"),
         (name = "Controls", description = "PTZ control configurations"),
+        (name = "CronJobs", description = "Scheduled tasks: commands cron runs from ZoneMinder's block of the web user's crontab (ZoneMinder 1.39.43)"),
         (name = "Daemons", description = "Daemon process control (replaces zmdc.pl)"),
         (name = "Devices", description = "X10 device controllers"),
         (name = "Event Data", description = "Event binary data storage"),

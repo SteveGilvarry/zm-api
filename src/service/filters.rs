@@ -86,6 +86,7 @@ struct AutoActions {
     delete: u8,
     move_: u8,
     copy: u8,
+    tag: u8,
     update_disk_space: u8,
 }
 
@@ -101,6 +102,7 @@ impl AutoActions {
             delete: m.auto_delete,
             move_: m.auto_move,
             copy: m.auto_copy,
+            tag: m.auto_tag,
             update_disk_space: m.update_disk_space,
         }
     }
@@ -119,6 +121,7 @@ impl AutoActions {
         delete: Option<u8>,
         move_: Option<u8>,
         copy: Option<u8>,
+        tag: Option<u8>,
         update_disk_space: Option<u8>,
     ) -> Self {
         Self {
@@ -131,6 +134,7 @@ impl AutoActions {
             delete: delete.unwrap_or(self.delete),
             move_: move_.unwrap_or(self.move_),
             copy: copy.unwrap_or(self.copy),
+            tag: tag.unwrap_or(self.tag),
             update_disk_space: update_disk_space.unwrap_or(self.update_disk_space),
         }
     }
@@ -146,6 +150,7 @@ impl AutoActions {
             self.delete,
             self.move_,
             self.copy,
+            self.tag,
             self.update_disk_space,
         ]
         .iter()
@@ -170,6 +175,24 @@ fn refuse_auto_actions(
         "filters with automatic actions run on every monitor, so they need Edit on every monitor"
             .to_string(),
     ))
+}
+
+/// A filter that tags its events must name a tag that exists: `zmfilter.pl`
+/// would otherwise insert `Events_Tags` rows for a tag nobody can see.
+async fn require_auto_tag(state: &AppState, auto_tag: u8, auto_tag_id: u64) -> AppResult<()> {
+    if auto_tag == 0 {
+        return Ok(());
+    }
+    if auto_tag_id != 0
+        && repo::tags::find_by_id(state.db(), auto_tag_id)
+            .await?
+            .is_some()
+    {
+        return Ok(());
+    }
+    Err(AppError::BadRequestError(format!(
+        "auto_tag is on, so auto_tag_id must name an existing tag (got {auto_tag_id})"
+    )))
 }
 
 fn owns(claims: &UserClaims, owner: Option<u32>) -> bool {
@@ -309,6 +332,7 @@ pub async fn update(
             req.auto_delete,
             req.auto_move,
             req.auto_copy,
+            req.auto_tag,
             req.update_disk_space,
         ),
     )?;
@@ -329,6 +353,12 @@ pub async fn update(
     if let Some(q) = effective.query_json.as_deref() {
         crate::service::filter_query::validate_query_json(q)?;
     }
+    require_auto_tag(
+        state,
+        effective.auto_tag.unwrap_or(existing.auto_tag),
+        effective.auto_tag_id.unwrap_or(existing.auto_tag_id),
+    )
+    .await?;
     let item = repo::filters::update(state.db(), id, &effective)
         .await?
         .ok_or_else(|| not_found(id))?;
@@ -357,6 +387,7 @@ pub async fn create(
             req.auto_delete,
             req.auto_move,
             req.auto_copy,
+            req.auto_tag,
             req.update_disk_space,
         ),
     )?;
@@ -374,6 +405,12 @@ pub async fn create(
     // Guard against stored SQL injection: query_json is turned into live SQL by
     // zmfilter.pl. See `service::filter_query`.
     crate::service::filter_query::validate_query_json(&req.query_json)?;
+    require_auto_tag(
+        state,
+        req.auto_tag.unwrap_or(0),
+        req.auto_tag_id.unwrap_or(0),
+    )
+    .await?;
     let model = repo::filters::create(state.db(), &req).await?;
     Ok(response_with_ast(&model))
 }
@@ -463,6 +500,8 @@ mod tests {
             auto_move: 0,
             auto_copy: 0,
             auto_copy_to: 0,
+            auto_tag: 0,
+            auto_tag_id: 0,
             auto_move_to: 0,
             update_disk_space: 0,
             background: 0,

@@ -10,6 +10,39 @@ recognisable path forward.
 
 ### Added
 
+- **Scheduled tasks and scheduled monitor actions, run by cron as
+  ZoneMinder 1.39.42/43 runs them.** `/api/v3/cron-jobs` (CRUD, System View to
+  read and System Edit to change) manages `CronJobs`, and monitor actions take
+  `trigger_on: "Schedule"` with a five-field `schedule`. Every change rebuilds
+  ZoneMinder's block of the web user's crontab, a port of ZoneMinder's
+  `CronTab.php`: schedules and commands are checked the same way, commands
+  outside `ZM_ALLOWED_COMMANDS` are refused (403), and lines outside the block
+  are left alone. The block is only written when zm-api runs as `ZM_WEB_USER`;
+  otherwise the rebuild is skipped with a warning, because a second account's
+  crontab would run every item twice. Create and update answer with the
+  crontab outcome; `POST /api/v3/cron-jobs/crontab` rebuilds on demand.
+  Deleting a monitor with scheduled actions rebuilds it too.
+- **The other ZoneMinder 1.39.45-57 columns in the API.** Monitors gain
+  `go2rtc_disable_back_channel` and `onvif_event_tags`, zones `object_coords`
+  (checked as ZoneMinder's zone editor checks it), filters `auto_tag` and
+  `auto_tag_id` (the tag must exist; a tagging filter needs Edit on every
+  monitor like the other automatic actions), AI object classes `aliases`, and
+  `language` accepts up to 16 characters.
+- **The schema follows ZoneMinder to 1.39.57.** Thirteen more upstream
+  updates (1.39.42-46, 49, 51-57) are mirrored as migrations and vendored
+  into the raw chain for `migrator bridge`, with `zm_create.sql.in`,
+  `controls.sql`, `AI_Models.sql` and the new `camera_classes.sql` taken from
+  ZoneMinder `fc2bb717f`. New schema: `MonitorActions.Schedule` and a
+  `Schedule` trigger, the `CronJobs` table, `Monitors.Go2RTCDisableBackChannel`
+  and `ONVIF_Event_Tags`, `Zones.ObjectCoords`, `Filters.AutoTag` and
+  `AutoTagId`, `AI_Object_Classes.Aliases` with the `Camera` dataset, and
+  `Users.Language` widened to 16. `Tags.Name` becomes `utf8mb4_bin` on MySQL,
+  so tags outside latin1 can be stored. Upgrading also does what upstream's
+  updates do to data: the HeroSpeed L5TW/L5BW controls are added, the stock
+  "Update DiskSpace" filter is removed, and the Axis, Vivotek, ACTi, Foscam,
+  Loftek and SunEyes presets are corrected. The API does not expose the new
+  columns yet; that follows separately.
+
 - **Streams across servers** (multi-server installs). The WebRTC signalling
   WebSocket (`/api/v3/live/{id}/webrtc/ws`) for another server's monitor is
   relayed: this server checks the caller, connects to the owning server, then
@@ -1083,6 +1116,14 @@ recognisable path forward.
   `User=zoneminder`.
 
 ### Changed
+
+- **zm-api needs ZoneMinder 1.39.57 or newer.** The schema cutover moves
+  from 1.39.41 to 1.39.57, so against an older ZoneMinder database zm-api
+  logs "the ZoneMinder database is at …, older than the 1.39.57 this zm-api
+  needs" at startup and answers 503 until the database catches up. Upgrade
+  ZoneMinder first. zmrepo's Debian and Ubuntu packages are already past
+  1.39.57; its EL and Fedora builds were stuck at 1.39.46 until ZoneMinder
+  #8963 fixed the RPM build.
 
 - **Requests use about a third less CPU.** Measured across 19 read endpoints:
   1.56x less CPU per request and 1.75x lower median latency. Per-request

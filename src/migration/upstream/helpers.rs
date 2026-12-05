@@ -586,3 +586,44 @@ pub async fn run_raw(m: &SchemaManager<'_>, sql: &str) -> Result<(), DbErr> {
         .map(|_| ())
         .map_err(|e| DbErr::Custom(format!("{e}\n  while executing: {sql}")))
 }
+
+/// MySQL's full `COLUMN_TYPE` for a column (`int(11)`, `varchar(64)`), or
+/// `None` when it does not exist or on another backend. For the updates that
+/// act on a display width or a length, which `DATA_TYPE` does not show.
+pub async fn mysql_column_type(
+    m: &SchemaManager<'_>,
+    table: &str,
+    column: &str,
+) -> Result<Option<String>, DbErr> {
+    if backend(m) != DatabaseBackend::MySql {
+        return Ok(None);
+    }
+    m.get_connection()
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::MySql,
+            "SELECT CAST(COLUMN_TYPE AS CHAR) AS column_type FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+            [table.into(), column.into()],
+        ))
+        .await?
+        .map(|r| r.try_get::<String>("", "column_type"))
+        .transpose()
+}
+
+/// Postgres: move `table`'s serial sequence past the largest `col`. Seeds
+/// that insert explicit ids (COCO is `AI_Datasets.Id` 1) leave the sequence
+/// behind, where MySQL's auto-increment follows them, so the next insert that
+/// lets the id default would collide. No-op on MySQL.
+pub async fn resync_sequence(m: &SchemaManager<'_>, table: &str, col: &str) -> Result<(), DbErr> {
+    if backend(m) != DatabaseBackend::Postgres {
+        return Ok(());
+    }
+    run_raw(
+        m,
+        &format!(
+            "SELECT setval(pg_get_serial_sequence('\"{table}\"', '{col}'), \
+             (SELECT COALESCE(MAX(\"{col}\"), 0) + 1 FROM \"{table}\"), false)"
+        ),
+    )
+    .await
+}

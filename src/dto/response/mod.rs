@@ -3,6 +3,7 @@ mod auth;
 pub mod config;
 pub mod control_presets;
 pub mod controls;
+pub mod cron_jobs;
 pub mod daemon;
 pub mod devices;
 pub mod event_audit;

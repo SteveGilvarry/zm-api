@@ -29,6 +29,7 @@ pub struct ZoneResponse {
     pub max_blobs: Option<u16>,
     pub overload_frames: u16,
     pub extend_alarm_frames: u16,
+    pub object_coords: Option<String>,
 }
 
 impl From<&crate::entity::zones::Model> for ZoneResponse {
@@ -63,6 +64,7 @@ impl From<&crate::entity::zones::Model> for ZoneResponse {
             max_blobs: m.max_blobs,
             overload_frames: m.overload_frames,
             extend_alarm_frames: m.extend_alarm_frames,
+            object_coords: m.object_coords.clone(),
         }
     }
 }

@@ -56,6 +56,10 @@ pub struct Model {
     pub auto_copy: u8,
     #[sea_orm(column_name = "AutoCopyTo")]
     pub auto_copy_to: u16,
+    #[sea_orm(column_name = "AutoTag")]
+    pub auto_tag: u8,
+    #[sea_orm(column_name = "AutoTagId")]
+    pub auto_tag_id: u64,
     #[sea_orm(column_name = "UpdateDiskSpace")]
     pub update_disk_space: u8,
     #[sea_orm(column_name = "Background")]

@@ -135,6 +135,7 @@ mod tests {
             max_blobs: None,
             overload_frames: 0,
             extend_alarm_frames: 0,
+            object_coords: None,
         }
     }
 

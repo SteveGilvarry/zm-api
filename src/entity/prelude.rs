@@ -3,6 +3,7 @@
 pub use super::config::Entity as Config;
 pub use super::control_presets::Entity as ControlPresets;
 pub use super::controls::Entity as Controls;
+pub use super::cron_jobs::Entity as CronJobs;
 pub use super::devices::Entity as Devices;
 pub use super::event_data::Entity as EventData;
 pub use super::event_summaries::Entity as EventSummaries;

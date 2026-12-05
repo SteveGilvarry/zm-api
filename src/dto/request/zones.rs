@@ -75,6 +75,11 @@ pub struct CreateZoneRequest {
     #[garde(skip)]
     #[serde(default)]
     pub extend_alarm_frames: Option<u16>,
+    /// The box drawn round the smallest object that should alarm, as
+    /// `x1,y1 x2,y2` in percent of the frame (like `coords`).
+    #[garde(custom(valid_object_coords))]
+    #[serde(default)]
+    pub object_coords: Option<String>,
 }
 
 /// Partial update: a field left out is unchanged; `null` clears a nullable one.
@@ -158,4 +163,65 @@ pub struct UpdateZoneRequest {
     #[garde(skip)]
     #[serde(default)]
     pub extend_alarm_frames: Option<u16>,
+    /// See [`CreateZoneRequest::object_coords`]; `null` clears it.
+    #[garde(custom(valid_object_coords_update))]
+    #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<String>)]
+    pub object_coords: Option<Option<String>>,
+}
+
+/// `x1,y1 x2,y2`, each number up to three digits with up to two decimals: the
+/// form ZoneMinder's zone editor saves and checks (`web/includes/actions/zone.php`).
+/// ZoneMinder blanks anything else silently; the API says why instead.
+fn object_coords_ok(v: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\d{1,3}(\.\d{1,2})?,\d{1,3}(\.\d{1,2})? \d{1,3}(\.\d{1,2})?,\d{1,3}(\.\d{1,2})?$",
+        )
+        .expect("object_coords pattern")
+    });
+    RE.is_match(v)
+}
+
+fn valid_object_coords(v: &Option<String>, _: &()) -> garde::Result {
+    match v.as_deref() {
+        None => Ok(()),
+        Some(s) if object_coords_ok(s) => Ok(()),
+        Some(_) => Err(garde::Error::new(
+            "must be `x1,y1 x2,y2` in percent of the frame",
+        )),
+    }
+}
+
+fn valid_object_coords_update(v: &Option<Option<String>>, ctx: &()) -> garde::Result {
+    match v {
+        Some(inner) => valid_object_coords(inner, ctx),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod object_coords_tests {
+    use super::object_coords_ok;
+
+    #[test]
+    fn accepts_what_the_zone_editor_saves() {
+        assert!(object_coords_ok("10,20 30.5,40.25"));
+        assert!(object_coords_ok("0,0 100,100"));
+    }
+
+    #[test]
+    fn rejects_anything_else() {
+        for bad in [
+            "",
+            "10,20",
+            "10,20 30,40 50,60",
+            "10.123,20 30,40",
+            "a,b c,d",
+            "10,20  30,40",
+            "-1,0 2,3",
+        ] {
+            assert!(!object_coords_ok(bad), "{bad:?}");
+        }
+    }
 }

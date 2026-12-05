@@ -243,6 +243,7 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
         onvif_password: req.onvif_password.map_or(NotSet, Set),
         onvif_options: req.onvif_options.map_or(NotSet, Set),
         onvif_event_listener: req.onvif_event_listener.map_or(NotSet, Set),
+        onvif_event_tags: req.onvif_event_tags.map_or(NotSet, Set),
         onvif_alarm_text: Set(req.onvif_alarm_text),
         use_amcrest_api: req.use_amcrest_api.map_or(NotSet, Set),
         device: req.device.map_or(NotSet, Set),
@@ -365,6 +366,7 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
         default_player: req.default_player.map_or(NotSet, |v| Set(Some(v))),
         stream_channel: req.stream_channel.map_or(NotSet, Set),
         go2_rtc_enabled: req.go2rtc_enabled.map_or(NotSet, Set),
+        go2_rtc_disable_back_channel: req.go2rtc_disable_back_channel.map_or(NotSet, Set),
         // Not on the request DTO; the DB default applies.
         output_codec_name: NotSet,
         encoder_hw_accel_name: req.encoder_hw_accel_name.map_or(NotSet, |v| Set(Some(v))),
@@ -456,6 +458,9 @@ pub async fn update(
     }
     if let Some(v) = req.go2rtc_enabled {
         monitor.go2_rtc_enabled = Set(v);
+    }
+    if let Some(v) = req.go2rtc_disable_back_channel {
+        monitor.go2_rtc_disable_back_channel = Set(v);
     }
     if let Some(v) = req.wall_clock_timestamps {
         monitor.wall_clock_timestamps = Set(v);
@@ -573,6 +578,9 @@ pub async fn update(
     }
     if let Some(onvif_event_listener) = req.onvif_event_listener {
         monitor.onvif_event_listener = Set(onvif_event_listener);
+    }
+    if let Some(v) = req.onvif_event_tags {
+        monitor.onvif_event_tags = Set(v);
     }
     if req.onvif_alarm_text.is_some() {
         monitor.onvif_alarm_text = Set(req.onvif_alarm_text);
@@ -899,7 +907,31 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResul
     // Its daemons first, while the row still exists: a zmc whose monitor row
     // vanished crash-looped forever (#76). Reconcile also catches this.
     crate::service::monitor_daemons::deleting(state, &monitor).await;
-    repo::monitors::delete(state.db(), monitor).await
+    let scheduled = scheduled_actions_involving(state, id).await?;
+    repo::monitors::delete(state.db(), monitor).await?;
+    // A scheduled action driving or owned by a deleted monitor has nothing
+    // left to drive, so its crontab line goes, as ZoneMinder's
+    // Monitor::delete() rebuilds the crontab.
+    if scheduled {
+        crate::service::crontab::rebuild(state).await;
+    }
+    Ok(())
+}
+
+/// Whether any `Schedule` action belongs to or targets monitor `id`.
+async fn scheduled_actions_involving(state: &AppState, id: u32) -> AppResult<bool> {
+    use crate::entity::monitor_actions::{Column, Entity};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter};
+    Ok(Entity::find()
+        .filter(Column::TriggerOn.eq("Schedule"))
+        .filter(
+            Condition::any()
+                .add(Column::MonitorId.eq(id))
+                .add(Column::TargetMonitorId.eq(id)),
+        )
+        .count(state.db())
+        .await?
+        > 0)
 }
 
 pub async fn update_state(

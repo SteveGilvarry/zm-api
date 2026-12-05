@@ -187,6 +187,7 @@ pub async fn create_class(
         class_name: Set(req.class_name.clone()),
         class_index: Set(req.class_index),
         description: Set(req.description.clone()),
+        aliases: Set(req.aliases.clone()),
     };
     Ok(am.insert(db).await?)
 }
@@ -211,6 +212,9 @@ pub async fn update_class(
     }
     if req.description.is_some() {
         am.description = Set(req.description.clone());
+    }
+    if let Some(v) = &req.aliases {
+        am.aliases = Set(v.clone());
     }
     Ok(Some(am.update(db).await?))
 }

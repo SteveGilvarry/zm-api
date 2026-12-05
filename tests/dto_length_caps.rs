@@ -35,11 +35,12 @@ fn varchar_caps_count_characters_not_bytes() {
 
 #[test]
 fn the_short_columns_are_the_easy_ones_to_overflow() {
+    // Users.Language is varchar(16) since ZoneMinder 1.39.56.
     assert!(valid::<UpdateUserRequest>(
-        json!({ "language": "a".repeat(8) })
+        json!({ "language": "a".repeat(16) })
     ));
     assert!(!valid::<UpdateUserRequest>(
-        json!({ "language": "a".repeat(9) })
+        json!({ "language": "a".repeat(17) })
     ));
     assert!(!valid::<UpdateUserRequest>(
         json!({ "max_bandwidth": "a".repeat(17) })

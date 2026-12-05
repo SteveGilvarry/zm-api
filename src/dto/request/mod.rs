@@ -2,6 +2,7 @@ pub mod ai;
 pub mod config;
 pub mod control_presets;
 pub mod controls;
+pub mod cron_jobs;
 pub mod daemon;
 pub mod devices;
 #[cfg(feature = "onvif-discovery")]

@@ -131,3 +131,90 @@ async fn actions_are_limited_to_what_the_target_can_do() {
     let r = app.get(&format!("{base}/{aid}"), &token).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
+
+/// ZoneMinder 1.39.42: a `Schedule` action needs a cron spec this can run,
+/// keeps it while scheduled, and drops it when it stops being scheduled.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn scheduled_actions_carry_a_valid_schedule() {
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+    let control: serde_json::Value = app
+        .post_json(
+            "/api/v3/controls",
+            &token,
+            &json!({ "name": unique_name("SchedCtl"), "can_light": 1 }),
+        )
+        .await
+        .json();
+    let control_id = control["id"].as_u64().unwrap() as u32;
+    let _c = RowGuard::control(control_id);
+    let lamp = insert_monitor(&app.db, "SchedLamp").await.unwrap();
+    let _l = RowGuard::monitor(lamp.id);
+    let mut am: zm_api::entity::monitors::ActiveModel = lamp.clone().into();
+    am.controllable = Set(1);
+    am.control_id = Set(Some(control_id));
+    am.update(&app.db).await.unwrap();
+    let camera = insert_monitor(&app.db, "SchedCamera").await.unwrap();
+    let _m = RowGuard::monitor(camera.id);
+    let cam = camera.id;
+    let _a = RowGuard::new(format!("MonitorActions#{cam}"), move |db| async move {
+        use zm_api::entity::monitor_actions as ma;
+        let _ = ma::Entity::delete_many()
+            .filter(ma::Column::MonitorId.eq(cam))
+            .exec(&db)
+            .await;
+    });
+    let base = format!("/api/v3/monitors/{cam}/actions");
+
+    for bad in [
+        json!({ "trigger_on": "Schedule", "action_type": "LightOn", "target_monitor_id": lamp.id }),
+        json!({ "trigger_on": "Schedule", "schedule": "22:30", "action_type": "LightOn",
+                "target_monitor_id": lamp.id }),
+        json!({ "trigger_on": "Schedule", "schedule": "30 22 * * *\n* * * * * id",
+                "action_type": "LightOn", "target_monitor_id": lamp.id }),
+    ] {
+        let r = app.post_json(&base, &token, &bad).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}: {}", r.text());
+    }
+
+    let r = app
+        .post_json(
+            &base,
+            &token,
+            &json!({ "trigger_on": "Schedule", "schedule": " 30 22 * * 1-5 ",
+                     "action_type": "LightOn", "target_monitor_id": lamp.id }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED, "{}", r.text());
+    let created: serde_json::Value = r.json();
+    assert_eq!(created["trigger_on"], "Schedule");
+    assert_eq!(created["schedule"], "30 22 * * 1-5", "trimmed");
+    let aid = created["id"].as_u64().unwrap();
+    let path = format!("{base}/{aid}");
+
+    // A schedule-only change keeps it scheduled; a bad one is refused.
+    let r = app
+        .patch_json(&path, &token, &json!({ "schedule": "0 6 * * *" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json::<serde_json::Value>()["schedule"], "0 6 * * *");
+    let r = app
+        .patch_json(&path, &token, &json!({ "schedule": "0 25 * * *" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
+
+    // No longer scheduled: the schedule goes, as ZoneMinder stores it.
+    let r = app
+        .patch_json(&path, &token, &json!({ "trigger_on": "Manual" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    assert!(r.json::<serde_json::Value>()["schedule"].is_null());
+    use zm_api::entity::monitor_actions as ma;
+    let row = ma::Entity::find_by_id(aid as u32)
+        .one(&app.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.schedule, "");
+}

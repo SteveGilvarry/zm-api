@@ -547,6 +547,8 @@ pub enum ResourceType {
     EventSummary,
     #[strum(serialize = "EVENT")]
     Event,
+    #[strum(serialize = "CRON_JOB")]
+    CronJob,
 }
 
 pub fn invalid_input_error(field: &'static str, message: &'static str) -> AppError {

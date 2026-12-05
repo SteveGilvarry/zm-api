@@ -40,6 +40,7 @@ pub struct MonitorResponse {
     // monitor must not hand out credentials for the camera itself.
     pub onvif_options: String,
     pub onvif_event_listener: i8,
+    pub onvif_event_tags: i8,
     pub onvif_alarm_text: Option<String>,
     pub use_amcrest_api: i8,
     pub device: String,
@@ -72,6 +73,7 @@ pub struct MonitorResponse {
     pub wall_clock_timestamps: i8,
     pub default_player: Option<String>,
     pub go2rtc_enabled: i8,
+    pub go2rtc_disable_back_channel: i8,
     /// Stream source channel. Replaces the old `RTSP2WebStream` column, which
     /// ZoneMinder renamed to `StreamChannel` in 1.37.79.
     pub stream_channel: String,
@@ -286,6 +288,7 @@ impl From<monitors::Model> for MonitorResponse {
             onvif_username: model.onvif_username,
             onvif_options: model.onvif_options,
             onvif_event_listener: model.onvif_event_listener,
+            onvif_event_tags: model.onvif_event_tags,
             onvif_alarm_text: model.onvif_alarm_text,
             use_amcrest_api: model.use_amcrest_api,
             device: model.device,
@@ -316,6 +319,7 @@ impl From<monitors::Model> for MonitorResponse {
             wall_clock_timestamps: model.wall_clock_timestamps,
             default_player: model.default_player,
             go2rtc_enabled: model.go2_rtc_enabled,
+            go2rtc_disable_back_channel: model.go2_rtc_disable_back_channel,
             stream_channel: enum_str(&model.stream_channel),
             save_jpe_gs: model.save_jpe_gs,
             video_writer: model.video_writer,

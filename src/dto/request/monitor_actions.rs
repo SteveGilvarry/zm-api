@@ -4,8 +4,9 @@ use garde::Validate;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// When an action fires. zmc fires all but `Manual`, which a client runs
-/// with `POST /monitors/{id}/actions/{action_id}/run`.
+/// When an action fires. zmc fires the event and alarm triggers; a client
+/// runs `Manual` with `POST /monitors/{id}/actions/{action_id}/run`; cron runs
+/// `Schedule` at `schedule` (ZoneMinder 1.39.42), from the web user's crontab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub enum TriggerOn {
     EventStart,
@@ -13,15 +14,17 @@ pub enum TriggerOn {
     Alarm,
     AlarmEnd,
     Manual,
+    Schedule,
 }
 
 impl TriggerOn {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::EventStart,
         Self::EventEnd,
         Self::Alarm,
         Self::AlarmEnd,
         Self::Manual,
+        Self::Schedule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -31,6 +34,7 @@ impl TriggerOn {
             Self::Alarm => "Alarm",
             Self::AlarmEnd => "AlarmEnd",
             Self::Manual => "Manual",
+            Self::Schedule => "Schedule",
         }
     }
 
@@ -81,6 +85,11 @@ pub struct CreateMonitorActionRequest {
     /// Defaults to `EventStart`, as in ZoneMinder.
     #[garde(skip)]
     pub trigger_on: Option<TriggerOn>,
+    /// Five-field cron spec (`30 22 * * *`), required when `trigger_on` is
+    /// `Schedule` and ignored otherwise. Standard fields with `*`, lists,
+    /// ranges and steps; no names.
+    #[garde(inner(length(max = 64)))]
+    pub schedule: Option<String>,
     #[garde(skip)]
     pub action_type: ActionType,
     /// The monitor whose device is driven; often not this one.
@@ -103,6 +112,10 @@ pub struct CreateMonitorActionRequest {
 pub struct UpdateMonitorActionRequest {
     #[garde(skip)]
     pub trigger_on: Option<TriggerOn>,
+    /// See [`CreateMonitorActionRequest::schedule`]; required when the action
+    /// is, or becomes, `Schedule` and has none yet.
+    #[garde(inner(length(max = 64)))]
+    pub schedule: Option<String>,
     #[garde(skip)]
     pub action_type: Option<ActionType>,
     #[garde(skip)]
