@@ -283,11 +283,73 @@ The real O(N)→O(GPU) collapse. Ship **with** the hardening below in-scope:
 - A/B: tag some monitors `instance`, some `daemon`, from the same DB; compare
   RSS/VRAM/latency/drop-rate side by side.
 
-### Phase 2 — same-GPU zero-copy (optional, only if measured)
+### Phase 2 — same-GPU zero-copy — DEFERRED, measurement-gated (scoped 2026-06-29)
 
-Behind the same protocol: `cudaHostRegister` pinned slab or opportunistic CUDA-IPC
-for same-GPU pairs; and/or an async submit/result detect stage to densify batching
-if throughput (not memory) is the limiter. Only if PCIe bites (>30 fps × 30+ cams).
+**Verdict: DEFER, do not build now.** A scoping review (3 adversarial verdicts, all
+`worth_it: no`) found the original premise dead: detection is now **motion-gated in
+shipped code** (`detect_onnx.cpp` `run = m.active || sweep`, 2 s sweep floor), so the
+data plane is bursty and PCIe sits at ~5–20% even in the all-cameras-moving case (the
+"4.9 MB × fps × N saturates PCIe" argument no longer holds). And "zero-copy" is a
+misnomer: the daemon's contiguous-batch assembly copy into `d_batch_`
+(`detect_engine.cpp` `loop()`) is **structurally mandatory for the single batched Run
+and survives every design** — CUDA-IPC doesn't delete a copy, it only converts that
+one H2D into a ~30× faster D2D and drops the worker D2H + UDS bytes. Net prize:
+**~1.3–2.3 ms/inference latency on Gen3 (~1 ms Gen4), zero throughput, zero memory**,
+same-GPU only — bought by regressing the SPOF daemon's fault isolation (a worker
+crash mid-D2D faults the daemon → `_Exit` → all cameras on that GPU dark). Bad trade.
+
+**Cheap precondition — DONE (zm-next `e9611e8`, 2026-11-29).** Each daemon session
+gets one receive buffer, allocated with `cudaHostAlloc` at registration and sized for
+the largest legal submit at its net (tensor + `SubmitHead` + a full 4096-entry allow
+list), so it never reallocates and can't go stale under a registration. Submits are
+read straight into it and handed to `InferenceEngine::infer_host()`, which copies the
+tensor into `d_batch_` with a **synchronous** `cudaMemcpy` from pinned memory (DMA).
+That also removed the daemon's old path (a second host copy, then a per-thread device
+staging buffer, then a device-to-device copy). `cudaMemcpyAsync` with a double-buffered
+`d_batch_` stays rejected: it only pays if the single dispatcher is pipelined, a
+rewrite that adds crash surface to the daemon. The worker's device-to-host staging was
+already pinned (`cudaMallocHost`, constant size). Pinning is optional: when
+`cudaHostAlloc` fails the daemon logs once and reads into pageable memory.
+
+**Instrumentation — DONE (zm-next `e9611e8`).** stderr only. The engine times the
+copy into `d_batch_` apart from `Run + sync` and, every `ZM_INFER_PROFILE_EVERY`
+batches (default 256, 0 off), prints copy and Run time, the T1 figure
+`copy_frac_p99` (p99 of copy / (copy + Run)), batch fill against `maxBatch`, backlog,
+req/s and how many tensors came from host memory. Accumulators are per-engine members
+(each engine runs its own dispatcher), and lines go through a bounded drop-on-full
+writer thread, so a stderr nobody drains can't stall the dispatcher into the daemon's
+watchdog. The worker's `RemoteInferClient` prints its submit→result round trip every
+`ZM_REMOTE_PROFILE_EVERY` answers (default 128). The Pong message is unchanged apart
+from `inflight` and `completed`. PCIe rx/tx stays out of band (`nvidia-smi dmon`/DCGM).
+Switch copy timing to CUDA events only if the copy ever goes async.
+
+**Measurements (zm-next `docs/Performance.md`, 2026-11-29, 5070 Ti, yolo26n 640).**
+The June smoke test on the earlier implementation read `h2d_frac_p99 ≈ 0.1–2%`. On the
+ported daemon, 6 clients submitting back to back (a saturating synthetic load, batches
+of 6 of 8, ~620 req/s) give `copy_frac_p99` 0.24: the copy is ~1.0 ms against ~5 ms of
+Run. That crosses T1 alone, but only under a load no fleet sustains, and T2–T4 below
+must hold too, so DEFER stands until a real busy window says otherwise. Pinning cut the
+same load's round trip from 42 to 9.7 ms (p50) and 100 to 47 ms (p99).
+
+**Re-open Phase 2 only if ALL hold over a sustained busy window:** (T1) p99 daemon
+copy into `d_batch_` > 20% of p99 batch latency *after pinning* (`copy_frac_p99`); (T2) per-batch
+serialized H2D exceeds the `maxWaitUs` linger while mean fill `N` < `maxBatch` and
+queue depth > `N`; (T3) sustained aggregate PCIe rx+tx > 30% over 15 min; (T4)
+single physical GPU **and** PCIe Gen3 (Gen4 halves the saving; multi-GPU is
+structurally inapplicable — workers aren't GPU-placed, daemon masks its card via
+`CUDA_VISIBLE_DEVICES`).
+
+**If ever triggered:** same-GPU **CUDA-IPC by-reference SUBMIT** (opportunistic,
+negotiated via an additive field in the Register / RegisterAck JSON and a new
+submit message carrying `{slot_idx, event token}` instead of floats; daemon caches `cudaIpcOpenMemHandle` per epoch and
+runs the existing `cudaMemcpyDeviceToDevice` path). ~400–600 LOC, zm-next only.
+Non-negotiables: cache IPC handles (per-call open erases the saving); detect same-GPU
+by **UUID/PCI-bus-id not device index** (both see "index 0"); cross-context ordering
+via an IPC event; keep the RPC strictly synchronous (single-in-flight is the slot
+safety mechanism); inline-bytes SUBMIT stays the always-present negotiated default.
+Pinned-host slab is the second fallback tier for same-host/different-GPU (catchable
+SIGBUS vs silent device UAF). Async batch-densification is explicitly OUT (mutually
+exclusive with the synchronous-RPC safety, and the ceiling is GPU compute anyway).
 
 ## Open risks to resolve before Phase 1 coding
 

@@ -107,6 +107,10 @@ pub struct DaemonManager {
     /// the watchdog for the capture heartbeat (#123). Loaded from `Config` at
     /// `startup`; `/dev/shm` until then.
     shm_dir: Arc<std::sync::RwLock<PathBuf>>,
+    /// Serializes shared-inference daemon spawns so concurrent worker starts
+    /// (reconcile + API) can't double-spawn it past start_daemon_with_stdin's
+    /// read-check -> spawn TOCTOU (M2; the daemon's flock is the other half).
+    infer_spawn_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DaemonManager {
@@ -127,6 +131,7 @@ impl DaemonManager {
             db: None,
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
+            infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -199,6 +204,7 @@ impl DaemonManager {
             db: Some(db),
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
+            infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -1868,7 +1874,10 @@ impl DaemonManager {
 
             // The zm-infer daemon sleeps on GPU waits (blocking-sync) when idle, so
             // its CPU time barely advances and appears_hung would false-positive.
-            // Its liveness is covered by an app-level probe, not the CPU heuristic.
+            // Its gray-hang liveness is instead enforced by the daemon's own
+            // watchdog (it exits when inference has been in flight for
+            // --watchdog-sec with none finishing), which check_daemons then
+            // restarts — so the CPU heuristic is skipped here.
             if id.starts_with("zm-infer") {
                 continue;
             }
@@ -2069,6 +2078,10 @@ impl DaemonManager {
         if !si.enabled {
             return Ok(());
         }
+        // M2: serialize spawns. Held across the is_running check + spawn so two
+        // concurrent callers (reconcile + an API start) can't both pass the check
+        // and double-spawn the daemon (the daemon's flock is the other half).
+        let _spawn = self.infer_spawn_lock.lock().await;
         let id = zminfer_daemon_id(si.gpu_id);
         if self
             .processes
@@ -2084,7 +2097,35 @@ impl DaemonManager {
         let socket_path = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
         let extra = vec!["--socket".to_string(), socket_path];
         // No stdin payload: the daemon takes its config from argv/env.
-        let _ = self.start_daemon_with_stdin(&id, &extra, None).await?;
+        //
+        // Don't swallow the result: start_daemon_with_stdin returns Ok(error
+        // response) (not Err) for executable-not-found / invalid-spec and creates
+        // no ManagedProcess entry, so check_daemons can never restart it. If the
+        // daemon truly isn't running, propagate Err so start_zmnext_worker aborts
+        // (the worker stays down and reconcile retries) rather than silently running
+        // the worker with detection broken fleet-wide.
+        let resp = self.start_daemon_with_stdin(&id, &extra, None).await?;
+        if !resp.success {
+            // Re-check: a concurrent start_zmnext_worker may have legitimately
+            // started it past the is_running() guard above ("already running").
+            let running = self
+                .processes
+                .read()
+                .await
+                .get(&id)
+                .map(|p| p.is_running())
+                .unwrap_or(false);
+            if !running {
+                error!(
+                    "shared-inference daemon {} failed to start: {}",
+                    id, resp.message
+                );
+                return Err(crate::error::AppError::InternalServerError(format!(
+                    "shared-inference daemon {id} did not start: {}",
+                    resp.message
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -3494,9 +3535,12 @@ pub async fn kill_orphan_daemons() {
     // Everything this supervisor spawns (#118): the ZoneMinder daemons it
     // knows plus the zm-next workers. Derived, so it cannot drift from the
     // spawn list the way a hand-written copy did.
-    let daemon_names: Vec<&str> = DaemonDefinition::commands()
-        .chain(["zm-core", "zm-infer"])
-        .collect();
+    //
+    // NB: zm-infer is deliberately NOT here — a host-global `pkill -9 zm-infer`
+    // would kill a co-located zm-api instance's daemon. Its lifecycle is handled
+    // by PR_SET_PDEATHSIG (dies with this zm-api) + the daemon's own flock (M2),
+    // so there is no orphan to blanket-reap.
+    let daemon_names: Vec<&str> = DaemonDefinition::commands().chain(["zm-core"]).collect();
 
     for daemon in &daemon_names {
         // Match the program name as a whole word of the full command line:
