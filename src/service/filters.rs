@@ -621,7 +621,7 @@ mod tests {
         let err = get_by_id(&state, 99, &admin_claims())
             .await
             .expect_err("should error");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     #[tokio::test]
@@ -638,7 +638,7 @@ mod tests {
         let err = update(&state, 1, &req, &admin_claims(), &MonitorScope::All)
             .await
             .expect_err("should error");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     #[tokio::test]
@@ -652,7 +652,7 @@ mod tests {
         let err = delete(&state, 1, &admin_claims())
             .await
             .expect_err("should error");
-        matches!(err, AppError::NotFoundError(_));
+        assert!(matches!(err, AppError::NotFoundError(_)), "{:?}", err);
     }
 
     #[tokio::test]
