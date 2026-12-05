@@ -340,6 +340,19 @@ recognisable path forward.
 
 ### Fixed
 
+- **Deleting an event removes the directories it leaves empty.** zm-api
+  removed the event's own directory and left the date directory above it
+  (`{monitor}/2026-12-05`, or the hour, day, month and year levels of the Deep
+  scheme) behind, so a storage area collected empty directories as events
+  aged out. It now removes each level the delete emptied, up to but not
+  including the monitor's directory, as ZoneMinder's own delete does. This
+  covers `DELETE /api/v3/events/{id}`, bulk deletes and the retention reaper.
+
+- **An unknown `server_id` says which server it could not find.**
+  `?server_id=99` on a daemon or system route answered `CONFIG_NOT_FOUND_ERROR`,
+  "CONFIG not found". It now answers `SERVER_NOT_FOUND_ERROR` with the id in
+  the details. The status is still 404.
+
 - **The ONVIF listener can record events on strict-mode MySQL.** Its event
   insert left out `Events.StateId`, which is NOT NULL with no default, so on
   ZoneMinder's default SQL mode every ONVIF alarm event failed to save. It now
