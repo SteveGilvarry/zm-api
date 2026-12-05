@@ -2,7 +2,7 @@
 //!
 //! RBAC rejects requests before any handler runs, so these need no database.
 
-mod common;
+use crate::common;
 
 use axum::{
     body::Body,

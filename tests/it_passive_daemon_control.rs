@@ -5,7 +5,7 @@
 //! Requires the test database:
 //!   APP_PROFILE=test-db cargo nextest run --test it_passive_daemon_control --run-ignored all
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 

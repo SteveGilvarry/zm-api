@@ -5,7 +5,7 @@
 //! property that actually matters — that the SPA fallback never swallows an API
 //! path — is asserted against the real router in `spa_fallback_does_not_shadow`.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

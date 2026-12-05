@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_zmnext_secrets -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

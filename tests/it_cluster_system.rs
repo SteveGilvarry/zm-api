@@ -8,7 +8,7 @@
 //! Requires the test database. Run with:
 //!   APP_PROFILE=test-db cargo test --test it_cluster_system -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::assertions::{assert_error, assert_status};

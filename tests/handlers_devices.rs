@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use axum::body::{self, Body};
 use axum::http::{header, Request, StatusCode};

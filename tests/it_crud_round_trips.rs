@@ -8,7 +8,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_crud_round_trips -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_group, insert_monitor, insert_user_with_id, unique_name, RowGuard};

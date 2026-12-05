@@ -4,7 +4,7 @@
 //! Requires the test database:
 //!   APP_PROFILE=test-db cargo nextest run --test it_notifications --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_user_with_id, RowGuard};

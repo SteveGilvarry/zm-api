@@ -8,7 +8,7 @@
 //! Runs against the mock-database harness — every request is rejected by the
 //! auth or RBAC layer before any query, so no real database is needed.
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::assertions::assert_error;

@@ -1,7 +1,7 @@
 //! A ZoneMinder schema older than this build: the API answers 503 naming
 //! the upgrade command, and liveness still answers (#147). No database.
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::harness::{superuser_token, TestApp};

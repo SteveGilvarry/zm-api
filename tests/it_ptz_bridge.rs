@@ -10,7 +10,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_ptz_bridge -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

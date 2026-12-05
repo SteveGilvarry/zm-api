@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_live_ws -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 

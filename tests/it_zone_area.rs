@@ -9,7 +9,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_zone_area -- --include-ignored
 
-mod common;
+use crate::common;
 
 use common::fixtures::insert_monitor;
 use common::test_db::get_test_db;

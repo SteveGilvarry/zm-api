@@ -7,7 +7,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_live_streaming -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

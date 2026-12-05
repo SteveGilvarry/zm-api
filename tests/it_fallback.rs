@@ -4,7 +4,7 @@
 //! test for GH #17, where the fallback extracted `MatchedPath` (which fails to
 //! extract on an unmatched route) and produced a 500 "No matched path found".
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::assertions::assert_error;

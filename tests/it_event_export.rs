@@ -4,7 +4,7 @@
 //! Requires the test database:
 //!   APP_PROFILE=test-db cargo nextest run --test it_event_export --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{insert_monitor, insert_storage, unique_name, RowGuard};

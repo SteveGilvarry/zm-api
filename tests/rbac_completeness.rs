@@ -13,7 +13,7 @@
 //! `UNGATED` below, which doubles as the documentation of that decision. Adding
 //! to that list should take a reviewer noticing.
 
-mod common;
+use crate::common;
 
 use axum::{
     body::Body,

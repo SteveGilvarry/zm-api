@@ -6,6 +6,9 @@ name = "zm-api"
 # packaging/arch/PKGBUILD for the rpm/Arch equivalents, and docs/deployment.md.
 version = "3.0.0-alpha.1"
 edition = "2021"
+# tests/*.rs are modules of one integration binary (tests/integration.rs),
+# not one binary each: every extra test binary links the whole crate again.
+autotests = false
 # sea-orm 2 and sqlx 0.9 need 1.94; EL9's rust-toolset (1.92) and Fedora 41
 # (1.91, end of life) are below it, so the RPM builders use rustup.
 rust-version = "1.94"
@@ -251,3 +254,22 @@ debug = "line-tables-only"
 
 [profile.test]
 debug = "line-tables-only"
+
+# One binary for the integration tests; see tests/integration.rs.
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# These keep a process of their own: jemalloc reads process-wide allocator
+# stats, and the other two set ZM_CONF_DIR, which every test would see.
+[[test]]
+name = "jemalloc"
+path = "tests/jemalloc.rs"
+
+[[test]]
+name = "it_sounds"
+path = "tests/it_sounds.rs"
+
+[[test]]
+name = "it_config_private"
+path = "tests/it_config_private.rs"

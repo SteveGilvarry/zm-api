@@ -3,7 +3,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_zone_settings -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_monitor, RowGuard};

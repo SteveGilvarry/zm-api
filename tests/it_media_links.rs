@@ -7,7 +7,7 @@
 //! user. Run them with:
 //!   APP_PROFILE=test-db cargo nextest run --test it_media_links --run-ignored all
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 
