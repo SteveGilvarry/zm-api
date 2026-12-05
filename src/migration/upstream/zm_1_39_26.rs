@@ -7,7 +7,7 @@
 //! and skips them, which is logged.
 
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
 use super::helpers::*;
 use super::triggers_1_39_26::mysql_triggers;
@@ -55,11 +55,10 @@ impl MigrationTrait for Migration {
 
         if mysql {
             for name in RETIRED_TRIGGERS {
-                conn.execute_raw(Statement::from_string(
-                    DatabaseBackend::MySql,
-                    format!("DROP TRIGGER IF EXISTS `{name}`"),
-                ))
-                .await?;
+                // Unprepared: MySQL refuses trigger DDL over the prepared
+                // statement protocol (error 1295). MariaDB accepts both.
+                conn.execute_unprepared(&format!("DROP TRIGGER IF EXISTS `{name}`"))
+                    .await?;
             }
         }
 
@@ -119,11 +118,7 @@ impl MigrationTrait for Migration {
 
         if mysql {
             for (_, create) in mysql_triggers() {
-                conn.execute_raw(Statement::from_string(
-                    DatabaseBackend::MySql,
-                    create.to_string(),
-                ))
-                .await?;
+                conn.execute_unprepared(create).await?;
             }
         } else {
             tracing::info!(
