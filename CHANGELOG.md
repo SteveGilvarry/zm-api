@@ -349,6 +349,19 @@ recognisable path forward.
 
 ### Fixed
 
+- **An event window includes the event still recording.** `GET /events` with
+  both `start_time` and `end_time` returned only events that began and ended
+  inside the window. It now returns every event that overlaps it, so a
+  timeline gets the bar for the event being recorded now and for events that
+  cross either edge. One bound alone works as before (#306).
+- **zm-next: percent zones cover the right area.** ZoneMinder 1.37 and later
+  store zone coordinates as percentages with decimals. zm-api parsed them as
+  whole pixels, so a point with a decimal was dropped and a whole-number
+  percentage shrank the zone into the frame's top-left corner. Percent zones
+  and privacy regions are now converted to pixels of the monitor's frame.
+  With no frame size on the monitor, detection zones go out as
+  `"units": "percent"` and a percent privacy zone is left out with an error
+  in the log (#307).
 - **The served UI no longer runs into the rate limiter.** With `[web]` on,
   zm-web's files went through the same per-IP limiter as the API, and a few
   page loads spent the shipped budget. The browser then got 429 for script

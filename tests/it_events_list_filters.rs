@@ -557,6 +557,63 @@ async fn time_filters_round_trip_an_events_reported_start() {
     assert!(ids(later).await.is_empty());
 }
 
+/// A window with both bounds returns every event that overlaps it (#306):
+/// one still recording, one that began before the window, one that ends
+/// after it. Events wholly outside stay out.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_time_window_returns_events_that_overlap_it() {
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+    let monitor = insert_monitor(&app.db, "Window").await.expect("monitor");
+    let _m = RowGuard::monitor(monitor.id);
+    let now = jiff::Timestamp::from_second(zm_api::util::time::unix_now()).unwrap();
+    let ago = |secs: i64| now - jiff::SignedDuration::from_secs(secs);
+    let mut guards = Vec::new();
+    let mut event = async |start: jiff::Timestamp, end: Option<jiff::Timestamp>| {
+        let e = zm_api::entity::events::ActiveModel {
+            monitor_id: Set(monitor.id),
+            state_id: Set(1),
+            name: Set(unique_name("Window")),
+            start_date_time: Set(Some(zm_api::util::utc_to_datetime(start))),
+            end_date_time: Set(end.map(zm_api::util::utc_to_datetime)),
+            ..Default::default()
+        }
+        .insert(&app.db)
+        .await
+        .expect("event");
+        guards.push(guard_event(e.id));
+        e.id
+    };
+    // The window is 3000 s ago to 1000 s ago.
+    let before = event(ago(5000), Some(ago(4000))).await;
+    let into = event(ago(3500), Some(ago(2500))).await;
+    let inside = event(ago(2400), Some(ago(2000))).await;
+    let out_of = event(ago(1500), Some(ago(500))).await;
+    let recording = event(ago(1200), None).await;
+    let across = event(ago(3600), Some(ago(400))).await;
+    let after = event(ago(300), Some(ago(100))).await;
+    let recording_after = event(ago(200), None).await;
+
+    let r = app
+        .get(
+            &format!(
+                "/api/v3/events?monitor_id={}&start_time={}&end_time={}&page_size=100",
+                monitor.id,
+                urlencoding::encode(&zm_api::util::time::rfc3339_offset(ago(3000))),
+                urlencoding::encode(&zm_api::util::time::rfc3339_offset(ago(1000))),
+            ),
+            &token,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    let got = sorted(ids_in_order(&r));
+    assert_eq!(got, sorted(vec![into, inside, out_of, recording, across]));
+    for outside in [before, after, recording_after] {
+        assert!(!got.contains(&outside));
+    }
+}
+
 /// Out-of-range `hours` is refused with 400 on both counts routes. A huge
 /// value used to overflow the time arithmetic and panic the request.
 #[tokio::test]
