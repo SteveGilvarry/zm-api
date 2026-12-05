@@ -407,35 +407,65 @@ impl MonitorShm {
         Ok(shm)
     }
 
-    /// Get a reference to the SharedData structure.
-    fn shared_data(&self) -> &SharedData {
-        // SAFETY: We verified size in connect() and SharedData is repr(C)
-        unsafe { &*(self.mmap.as_ptr() as *const SharedData) }
+    /// A copy of `SharedData` as it is now.
+    ///
+    /// zmc and zma write the segment while zm-api reads it. A `&SharedData`
+    /// into it would promise Rust the bytes cannot change while the reference
+    /// lives, which another process breaks at will: undefined behaviour, and
+    /// the optimiser may cache or merge reads. A volatile read copies the
+    /// struct out instead, so every call sees memory as it is.
+    fn shared_data(&self) -> SharedData {
+        // SAFETY: connect() checked the mapping holds a whole SharedData at
+        // offset 0, which is page-aligned. SharedData is repr(C) and made
+        // only of integers, floats and byte arrays, so any bytes are a valid
+        // value.
+        unsafe { std::ptr::read_volatile(self.mmap.as_ptr() as *const SharedData) }
     }
 
-    /// Get a mutable reference to the SharedData structure.
-    #[allow(dead_code)]
-    fn shared_data_mut(&mut self) -> &mut SharedData {
-        // SAFETY: We verified size in connect() and SharedData is repr(C)
-        unsafe { &mut *(self.mmap.as_mut_ptr() as *mut SharedData) }
-    }
-
-    /// Get a reference to the TriggerData structure.
-    fn trigger_data(&self) -> &TriggerData {
-        // SAFETY: TriggerData follows SharedData in memory; connect() checked
-        // that trigger_offset + TRIGGER_DATA_SIZE lies within the mapping.
+    /// A copy of `TriggerData` as it is now (see [`Self::shared_data`]).
+    fn trigger_data(&self) -> TriggerData {
+        // SAFETY: connect() checked that trigger_offset + TRIGGER_DATA_SIZE
+        // lies within the mapping; trigger_offset is SharedData.size (872 or
+        // 888), a multiple of TriggerData's 4-byte alignment. Any bytes are a
+        // valid TriggerData.
         unsafe {
-            let ptr = self.mmap.as_ptr().add(self.trigger_offset);
-            &*(ptr as *const TriggerData)
+            std::ptr::read_volatile(
+                self.mmap.as_ptr().add(self.trigger_offset) as *const TriggerData
+            )
         }
     }
 
-    /// Get a mutable reference to the TriggerData structure.
-    fn trigger_data_mut(&mut self) -> &mut TriggerData {
-        // SAFETY: as in trigger_data().
+    /// Where `TriggerData` starts, for writing. Writes through it use
+    /// `write_volatile` field by field, never a `&mut TriggerData`, for the
+    /// reason given at [`Self::shared_data`].
+    fn trigger_ptr_mut(&mut self) -> *mut TriggerData {
+        // SAFETY: in bounds, as checked by connect() (see trigger_data()).
+        unsafe { self.mmap.as_mut_ptr().add(self.trigger_offset) as *mut TriggerData }
+    }
+
+    /// Write the trigger fields zm-api owns. `state` goes last, after a
+    /// release fence, because the analysis thread reads the others once it
+    /// sees TRIGGER_ON (ZoneMinder's Monitor::ForceAlarmOn writes in this
+    /// order for the same reason).
+    fn write_trigger(
+        &mut self,
+        state: TriggerState,
+        score: u32,
+        cause: &str,
+        text: &str,
+        showtext: &str,
+    ) {
+        let td = self.trigger_ptr_mut();
+        // SAFETY: td is in bounds and aligned (see trigger_data()); &mut self
+        // keeps zm-api's own writers apart, and volatile writes make no claim
+        // about what other processes do with the bytes.
         unsafe {
-            let ptr = self.mmap.as_mut_ptr().add(self.trigger_offset);
-            &mut *(ptr as *mut TriggerData)
+            std::ptr::addr_of_mut!((*td).trigger_score).write_volatile(score);
+            std::ptr::addr_of_mut!((*td).trigger_cause).write_volatile(padded(cause));
+            std::ptr::addr_of_mut!((*td).trigger_text).write_volatile(padded(text));
+            std::ptr::addr_of_mut!((*td).trigger_showtext).write_volatile(padded(showtext));
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            std::ptr::addr_of_mut!((*td).trigger_state).write_volatile(state as u32);
         }
     }
 
@@ -625,29 +655,7 @@ impl MonitorShm {
             });
         }
 
-        let td = self.trigger_data_mut();
-
-        // Score, cause and texts before the state: the analysis thread reads
-        // them once it sees TRIGGER_ON (ZoneMinder's Monitor::ForceAlarmOn
-        // writes in this order for the same reason).
-        td.trigger_score = score;
-
-        // Copy cause string
-        td.trigger_cause.fill(0);
-        td.trigger_cause[..cause.len()].copy_from_slice(cause.as_bytes());
-
-        // Copy text string
-        td.trigger_text.fill(0);
-        td.trigger_text[..text.len()].copy_from_slice(text.as_bytes());
-
-        // Copy showtext string
-        td.trigger_showtext.fill(0);
-        td.trigger_showtext[..showtext.len()].copy_from_slice(showtext.as_bytes());
-
-        // Set trigger state to ON, after the writes above (a release fence:
-        // neither the compiler nor the CPU moves them past it)
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-        td.trigger_state = TriggerState::On as u32;
+        self.write_trigger(TriggerState::On, score, cause, text, showtext);
 
         // Ensure changes are flushed to shared memory
         self.mmap.flush()?;
@@ -665,12 +673,7 @@ impl MonitorShm {
     /// This sets the trigger state to CANCEL, which tells zmc/zma to
     /// stop the forced alarm state.
     pub fn cancel_alarm(&mut self) -> Result<()> {
-        let td = self.trigger_data_mut();
-        td.trigger_state = TriggerState::Cancel as u32;
-        td.trigger_score = 0;
-        td.trigger_cause.fill(0);
-        td.trigger_text.fill(0);
-        td.trigger_showtext.fill(0);
+        self.write_trigger(TriggerState::Cancel, 0, "", "", "");
 
         self.mmap.flush()?;
 
@@ -684,8 +687,11 @@ impl MonitorShm {
     /// TRIGGER_OFF means "don't respond to triggers" whereas
     /// TRIGGER_CANCEL means "cancel current trigger and return to normal".
     pub fn disable_triggers(&mut self) -> Result<()> {
-        let td = self.trigger_data_mut();
-        td.trigger_state = TriggerState::Off as u32;
+        let td = self.trigger_ptr_mut();
+        // SAFETY: as in write_trigger().
+        unsafe {
+            std::ptr::addr_of_mut!((*td).trigger_state).write_volatile(TriggerState::Off as u32);
+        }
 
         self.mmap.flush()?;
 
@@ -754,6 +760,15 @@ impl std::fmt::Debug for MonitorShm {
 fn bytes_to_string(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).to_string()
+}
+
+/// `s` in a NUL-filled `N`-byte field, as ZoneMinder's C strings are kept.
+/// Callers check `s` fits first; anything longer is cut at `N`.
+fn padded<const N: usize>(s: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    let n = s.len().min(N);
+    out[..n].copy_from_slice(&s.as_bytes()[..n]);
+    out
 }
 
 // ============================================================================
@@ -919,6 +934,56 @@ mod tests {
             buf[872..888].iter().all(|&b| b == 0),
             "SharedData tail untouched"
         );
+    }
+
+    /// Cancelling clears every field a trigger wrote, a shorter cause than
+    /// the last one leaves none of the old one behind, and disabling touches
+    /// only the state.
+    #[test]
+    fn cancel_and_disable_rewrite_the_trigger_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().to_str().unwrap();
+        fake_segment(dir.path(), 2, 888, 560);
+        let mut shm = MonitorShm::connect_with_path(2, p, "zm.mmap").unwrap();
+        shm.trigger_alarm_with_showtext(90, "a-long-cause", "text", "show")
+            .unwrap();
+        shm.trigger_alarm(80, "short", "t").unwrap();
+        let td = shm.trigger_data();
+        assert_eq!(bytes_to_string(&td.trigger_cause), "short");
+        assert_eq!(bytes_to_string(&td.trigger_showtext), "t");
+        assert_eq!(td.trigger_score, 80);
+
+        shm.cancel_alarm().unwrap();
+        assert_eq!(shm.get_trigger_state(), TriggerState::Cancel);
+        let td = shm.trigger_data();
+        assert_eq!(td.trigger_score, 0);
+        assert!(td.trigger_cause.iter().all(|&b| b == 0));
+        assert!(td.trigger_text.iter().all(|&b| b == 0));
+        assert!(td.trigger_showtext.iter().all(|&b| b == 0));
+
+        shm.trigger_alarm(70, "again", "x").unwrap();
+        shm.disable_triggers().unwrap();
+        assert_eq!(shm.get_trigger_state(), TriggerState::Off);
+        assert_eq!(
+            shm.trigger_data().trigger_score,
+            70,
+            "disable keeps the rest"
+        );
+        drop(shm);
+
+        let buf = read_segment(dir.path(), 2);
+        assert_eq!(
+            u32::from_ne_bytes(buf[888 + 4..888 + 8].try_into().unwrap()),
+            TriggerState::Off as u32
+        );
+        assert_eq!(&buf[888 + 16..888 + 22], b"again\0");
+    }
+
+    #[test]
+    fn padded_fills_with_nul_and_cuts_at_the_field() {
+        assert_eq!(padded::<4>("ab"), *b"ab\0\0");
+        assert_eq!(padded::<4>("abcdef"), *b"abcd");
+        assert_eq!(padded::<2>(""), [0, 0]);
     }
 
     /// The audio level and alarm are read at +98/+99, and the measuring

@@ -129,10 +129,10 @@ jobs:
           POSTGRES_DB: zm_test_pg
 
       - name: Run tests
-        run: cargo test --all-features --verbose
+        run: cargo test --locked --all-features --verbose
 
       - name: Run integration tests
-        run: cargo test --all-features --no-fail-fast --test '*' -- --include-ignored
+        run: cargo test --locked --all-features --no-fail-fast --test '*' -- --include-ignored
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
           # Tests that act on the whole database get one of their own (tests/common/isolated.rs).
@@ -145,7 +145,7 @@ jobs:
       # leak regardless of age — hence `--max-age-secs 0`.
       - name: Check for leaked fixture rows
         if: always()
-        run: cargo run --bin fixture-doctor -- --max-age-secs 0
+        run: cargo run --locked --bin fixture-doctor -- --max-age-secs 0
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
 
@@ -239,7 +239,7 @@ jobs:
           MYSQL_DATABASE: zm_test
 
       - name: Run integration tests
-        run: cargo test --all-features --no-fail-fast --test '*' -- --include-ignored
+        run: cargo test --locked --all-features --no-fail-fast --test '*' -- --include-ignored
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
           # Tests that act on the whole database get one of their own (tests/common/isolated.rs).
@@ -268,7 +268,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   coverage:
     name: Coverage
@@ -431,7 +431,7 @@ jobs:
 
       # `--openapi` needs no database and no configuration.
       - name: Export the current spec
-        run: cargo run --bin zm-api -- --openapi > /tmp/openapi-current.json
+        run: cargo run --locked --bin zm-api -- --openapi > /tmp/openapi-current.json
 
       # Fails only on changes that can break a deployed client — a removed
       # endpoint, a replaced response shape, a response field that is no longer
