@@ -19,25 +19,26 @@
 
 e2e_distro() {
   case "$1" in
+    ubuntu-26.04)
+      E2E_IMAGE=ubuntu:26.04 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
+      E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
     ubuntu-24.04)
       E2E_IMAGE=ubuntu:24.04 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
-      E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
-    ubuntu-22.04)
-      E2E_IMAGE=ubuntu:22.04 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
       E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
     debian-13)
       E2E_IMAGE=debian:13 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
       E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
-    debian-12)
-      E2E_IMAGE=debian:12 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
-      E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
+    rocky-10)
+      E2E_IMAGE=rockylinux/rockylinux:10 E2E_FAMILY=rpm E2E_ZM=zmrepo-rpm
+      E2E_WEB_USER=apache E2E_WEB_GROUP=apache ;;
     rocky-9)
       E2E_IMAGE=rockylinux/rockylinux:9 E2E_FAMILY=rpm E2E_ZM=zmrepo-rpm
       E2E_WEB_USER=apache E2E_WEB_GROUP=apache ;;
-    fedora-44)
-      # zmrepo's Fedora builds stopped at 1.39.23, before the stream socket
-      # landed, so Fedora gets the smoke test only.
-      E2E_IMAGE=fedora:44 E2E_FAMILY=rpm E2E_ZM=none
+    fedora-45)
+      # zmrepo publishes nothing for Fedora 45, and its builds for earlier
+      # releases are older than the schema zm-api needs, so Fedora gets the
+      # smoke test only.
+      E2E_IMAGE=fedora:45 E2E_FAMILY=rpm E2E_ZM=none
       E2E_WEB_USER=apache E2E_WEB_GROUP=apache ;;
     opensuse-tumbleweed)
       E2E_IMAGE=opensuse/tumbleweed:latest E2E_FAMILY=rpm E2E_ZM=none
@@ -52,5 +53,5 @@ e2e_distro() {
 }
 
 e2e_distros() {
-  echo "ubuntu-24.04 ubuntu-22.04 debian-13 debian-12 rocky-9 fedora-44 opensuse-tumbleweed arch"
+  echo "ubuntu-26.04 ubuntu-24.04 debian-13 rocky-10 rocky-9 fedora-45 opensuse-tumbleweed arch"
 }

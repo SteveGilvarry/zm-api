@@ -1168,6 +1168,14 @@ recognisable path forward.
 
 ### Changed
 
+- **CI builds and tests on the current distribution and database releases.**
+  The install test adds Ubuntu 26.04 (amd64 and arm64), Debian 13 on arm64 and
+  Rocky 10, and moves Fedora from 44 to 45. The Fedora release package is now
+  built on Fedora 45. The database compatibility job drops MySQL 8.0, which
+  reached end of life in April 2026, for MySQL 8.4 and 9.7, and adds MariaDB
+  12.3 beside 10.11. PostgreSQL moves from 16 to 18. The unused Ubuntu 22.04
+  and Debian 12 entries are gone from the install test's distro table.
+
 - **zm-api needs ZoneMinder 1.39.57 or newer.** The schema cutover moves
   from 1.39.41 to 1.39.57, so against an older ZoneMinder database zm-api
   logs "the ZoneMinder database is at …, older than the 1.39.57 this zm-api

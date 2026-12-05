@@ -201,9 +201,9 @@ is held back while the rest go out.
 
 | Distro | ZoneMinder under test | Flow |
 | --- | --- | --- |
-| Ubuntu 24.04 (amd64, arm64), Debian 13 | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
-| Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not yet proven, reported without failing the workflow |
-| Fedora 41, openSUSE Tumbleweed, Arch | none published | database → layout → install → passive → upgrade → remove → standalone |
+| Ubuntu 26.04, Ubuntu 24.04 and Debian 13 (amd64, arm64) | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
+| Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not yet proven, reported without failing the workflow |
+| Fedora 45, openSUSE Tumbleweed, Arch | none published | database → layout → install → passive → upgrade → remove → standalone |
 
 With ZoneMinder present, a synthetic RTSP camera feeds a monitor that records
 continuously, and each stage checks that capture and recording carried on:
