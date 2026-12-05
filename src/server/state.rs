@@ -15,6 +15,11 @@ use crate::ptz::PtzManager;
 use crate::service::search::SearchService;
 use crate::service::synopsis::SynopsisService;
 use crate::streaming::hls::HlsSessionManager;
+
+/// Where [`AppState::for_test_with_db`] points `daemon.systemctl` and
+/// `daemon.bin_path`: a path that never exists, so tests can't run the host's
+/// `systemctl` or ZoneMinder scripts.
+pub const TEST_NO_SUCH_BINARY: &str = "/nonexistent/zm-api-test-has-no-host-binaries";
 use crate::streaming::live::LiveStreamCoordinator;
 use crate::streaming::snapshot::SnapshotService;
 use crate::streaming::source::SourceRouter;
@@ -379,8 +384,15 @@ impl AppState {
     }
 
     pub fn for_test_with_db(db: DatabaseConnection) -> Self {
-        let config =
+        let mut config =
             configure::AppConfig::read(get_env_source(ENV_PREFIX)).expect("read config for test");
+        // Server control runs `systemctl <action> zoneminder`, falling back to
+        // `<bin_path>/zmpkg.pl`. A test must never reach the host's: on a box
+        // with ZoneMinder installed it would start or stop the real service
+        // (or ask the desktop user for a password). Tests that exercise the
+        // fallback give themselves a fake `zmpkg.pl` in a temporary bin_path.
+        config.daemon.systemctl = TEST_NO_SUCH_BINARY.into();
+        config.daemon.bin_path = TEST_NO_SUCH_BINARY.into();
         let http = crate::client::http::HttpClient::builder()
             .no_proxy()
             .build()
