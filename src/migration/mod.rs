@@ -17,6 +17,7 @@ mod m20260625_000001_create_event_synopsis;
 mod m20260627_000001_create_monitor_pipeline;
 mod m20260914_000001_create_zmnext_secret;
 mod m20261018_000001_create_media_jobs;
+mod m20261205_000001_create_zmnext_monitor;
 pub mod schema_check;
 pub mod stamp;
 pub mod upstream;
@@ -37,6 +38,7 @@ impl MigratorTrait for Migrator {
         ));
         all.push(Box::new(m20260914_000001_create_zmnext_secret::Migration));
         all.push(Box::new(m20261018_000001_create_media_jobs::Migration));
+        all.push(Box::new(m20261205_000001_create_zmnext_monitor::Migration));
         all
     }
 }

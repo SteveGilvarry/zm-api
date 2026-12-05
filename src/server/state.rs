@@ -94,15 +94,18 @@ impl AppState {
         let db = Arc::new(DatabaseClient::build_from_config(&config).await?);
 
         // zm-next is on only where it is installed: `enabled = "auto"` (the
-        // default) looks for the Monitors.UseZmNext column a zm-next-capable
-        // ZoneMinder adds.
-        let column = crate::repo::monitors::use_zmnext_column_exists(db.as_ref()).await;
-        config.zmnext.resolve(column);
+        // default) looks for the worker binary.
+        let worker = config
+            .daemon
+            .resolve_worker_binary(&config.zmnext.worker.binary);
+        let installed = worker.is_file();
+        config.zmnext.resolve(installed);
         tracing::info!(
-            "zm-next {} (enabled = {:?}, Monitors.UseZmNext {})",
+            "zm-next {} (enabled = {:?}, {} {})",
             if config.zmnext.enabled { "on" } else { "off" },
             config.zmnext.setting,
-            if column { "present" } else { "absent" }
+            worker.display(),
+            if installed { "found" } else { "not found" }
         );
 
         // Apply zm-api-owned migrations (additive, IF NOT EXISTS; only our own

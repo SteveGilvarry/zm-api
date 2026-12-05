@@ -3,8 +3,7 @@
 //!
 //! The DB-backed tests cover everything up to the worker: auth, unknown
 //! monitor, a monitor that isn't on zm-next, and body validation. The success
-//! path needs the fork's `Monitors.UseZmNext` column, which the stock test
-//! schema lacks, so it is covered one layer down by
+//! path needs a running worker, so it is covered one layer down by
 //! `real_worker_answers_snapshot_now`, which drives a real `zm-core` socket.
 //!
 //!   APP_PROFILE=test-db cargo test --test it_ondemand -- --include-ignored

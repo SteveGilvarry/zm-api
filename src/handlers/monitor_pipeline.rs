@@ -157,11 +157,11 @@ pub async fn get_monitor_zmnext_status(
     params(("id" = u32, Path, description = "Monitor identifier")),
     responses(
         (status = 200, description = "Monitor switched to zm-next; default graph materialized", body = MonitorPipelineResponse),
-        (status = 400, description = "UseZmNext column missing (fork migration required)", body = AppResponseError),
         (status = 401, description = "Unauthorized", body = AppResponseError),
         (status = 403, description = "Caller's monitor access is restricted", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),
-        (status = 500, description = "Internal server error", body = AppResponseError)
+        (status = 500, description = "Internal server error", body = AppResponseError),
+        (status = 503, description = "zm-next is off, not installed, or daemon control is passive", body = AppResponseError)
     ),
     security(("jwt" = [])),
     tag = "Monitors"
@@ -192,7 +192,6 @@ pub async fn enable_monitor_zmnext(
     params(("id" = u32, Path, description = "Monitor identifier")),
     responses(
         (status = 200, description = "Monitor reverted to legacy zmc/zma (graph kept dormant)"),
-        (status = 400, description = "UseZmNext column missing", body = AppResponseError),
         (status = 401, description = "Unauthorized", body = AppResponseError),
         (status = 403, description = "Caller's monitor access is restricted", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),

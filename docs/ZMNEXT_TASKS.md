@@ -1,11 +1,10 @@
 # zm-next Worker Integration
 
-> **Status (2026-06-28):** Done — coord pending. Tasks 1-5 landed in zm-api.
-> Outstanding cross-repo items: ZoneMinder fork's `Monitors.UseZmNext
-> TINYINT NOT NULL DEFAULT 0` migration; zm-next `store` plugin's
-> `recording_opening` / `assign_recording` handshake + stage-then-rename
-> behavior. Until both ship, `repo::monitors::use_zmnext` returns false on
-> the missing column and the integration is inert.
+> **Status (2026-12-05):** Done. Tasks 1-5 landed in zm-api, and both
+> cross-repo items are closed: zm-next's `store` plugin runs the
+> `recording_opening` / `assign_recording` handshake, and the per-monitor
+> switch moved from a planned `Monitors.UseZmNext` column to zm-api's own
+> `zmnext_monitor` table.
 
 Status as of this branch: zm-api can drive and ingest the per-monitor `zm-next`
 worker (`zm-core`) over the existing stream-socket protocol. The feature is
@@ -20,7 +19,7 @@ worker (`zm-core`) over the existing stream-socket protocol. The feature is
 | 5 | EVENT → Events/Frames ingest | `src/service/zmnext/{detail,ingest}.rs` |
 | 2 | Daemon spawns/supervises the worker | `src/daemon/manager.rs` |
 | 3 | Pipeline JSON generator | `src/service/zmnext/pipeline.rs` |
-| 4 | Per-monitor `UseZmNext` flag (graceful) | `src/repo/monitors.rs::use_zmnext` |
+| 4 | Per-monitor switch (`zmnext_monitor` table) | `src/repo/zmnext_monitor.rs` |
 | — | Config + wiring | `src/configure/zmnext.rs`, `src/server/state.rs` |
 
 ## Configuration
@@ -55,7 +54,7 @@ must be on for the worker to be spawned and its media/events consumed.
 
 ## How a monitor is routed
 
-`DaemonManager` checks, per monitor, `[zmnext].enabled && Monitors.UseZmNext`.
+`DaemonManager` checks, per monitor, `[zmnext].enabled` and the monitor's row in `zmnext_monitor`.
 When true it spawns **one** `zm-core` worker instead of `zmc`/`zma`/`zmcontrol`:
 
 ```
@@ -136,31 +135,29 @@ One event is open per monitor at a time; `detection`/`description` decorate the
 open row (and open one themselves if they arrive before `recording_opening`,
 which then adopts it).
 
-## Open coordination items (ZoneMinder fork / zm-next)
+## The per-monitor switch
 
-* **`Monitors.UseZmNext TINYINT NOT NULL DEFAULT 0`** — owned by the fork's
-  migrations. Until it ships, `repo::monitors::use_zmnext` degrades to `false`
-  (legacy) on the missing column, so this code is inert and safe. It activates
-  automatically once the column exists. **Do not** add `UseZmNext` to the
-  `monitors` SeaORM entity — that widens the base `SELECT` and breaks every
-  monitor query on pre-migration databases.
-* **`store` plugin handshake (above)** — emit `recording_opening`, consume
-  `assign_recording` (stage-then-rename, same-filesystem `dir`), and echo
-  `event_id` in `recording_saved`. This is the one zm-next change the
-  integration requires.
+`zmnext_monitor (monitor_id, enabled, updated_at)` is a zm-api-owned table. A
+monitor with no row, or `enabled = 0`, runs on `zmc`. Any error reading it
+also reads as `zmc`, so a monitor never loses capture over it.
+
+The switch was first planned as a `Monitors.UseZmNext` column added by a
+ZoneMinder migration. No ZoneMinder release added it. A database where it was
+added by hand has its set flags copied into `zmnext_monitor` by the migration
+that creates the table.
 
 ## Per-camera migration (Task 6)
 
 The flag makes every step reversible:
 
-1. `UPDATE Monitors SET UseZmNext=1 WHERE Id=<N>;`
-2. Reconcile (≤60 s) or `restart_monitor(<N>)`: zm-api stops legacy zmc/zma and
-   spawns the zm-next worker, which opens its **own** RTSP connection (no shared
+1. `POST /api/v3/monitors/<N>/zmnext`.
+2. zm-api stops legacy zmc/zma and spawns the zm-next worker, which opens its
+   **own** RTSP connection (no shared
    `/dev/shm`, no DB writes from zm-next — a clean parallel run).
 3. Validate parity vs. the same camera on legacy: motion/detection, recording
    continuity, live latency (WebRTC/HLS pull from the worker's stream socket
    exactly as from zmc).
-4. Happy ⇒ leave it. Unhappy ⇒ `UPDATE Monitors SET UseZmNext=0` and reconcile;
+4. Happy ⇒ leave it. Unhappy ⇒ `DELETE /api/v3/monitors/<N>/zmnext`;
    the worker is torn down and zmc/zma resume.
 
 PTZ and two-way audio for zm-next monitors go through zm-api's ONVIF client

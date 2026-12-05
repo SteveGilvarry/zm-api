@@ -101,6 +101,7 @@ mod it_user_preferences;
 mod it_value_too_long;
 mod it_zm_1_39_57_fields;
 mod it_zmnext_control;
+mod it_zmnext_monitor;
 mod it_zmnext_secrets;
 mod it_zone_area;
 mod it_zone_presets;

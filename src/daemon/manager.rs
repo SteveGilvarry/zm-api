@@ -437,12 +437,7 @@ impl DaemonManager {
     /// The zm-core binary: `[zmnext.worker].binary` when absolute, otherwise
     /// looked up like any other daemon.
     fn zmcore_binary(&self, rt: &ZmNextRuntime) -> PathBuf {
-        let configured = std::path::Path::new(&rt.config.worker.binary);
-        if configured.is_absolute() {
-            configured.to_path_buf()
-        } else {
-            self.config.resolve_daemon_path(&rt.config.worker.binary)
-        }
+        self.config.resolve_worker_binary(&rt.config.worker.binary)
     }
 
     /// Stop a daemon process gracefully.
@@ -2052,15 +2047,14 @@ impl DaemonManager {
     }
 
     /// Whether this monitor should run on a zm-next worker instead of legacy
-    /// zmc/zma: requires zm-next to be enabled in config AND the per-monitor
-    /// `UseZmNext` flag to be set. The flag read is isolated so the column's
-    /// absence (the ZoneMinder fork has not added it yet) degrades to `false`.
+    /// zmc/zma: requires zm-next to be enabled in config AND the monitor to be
+    /// switched to it in `zmnext_monitor`. Any DB error reads as `false`.
     async fn use_zmnext(&self, monitor_id: u32) -> bool {
         if self.zmnext.is_none() {
             return false;
         }
         match &self.db {
-            Some(db) => crate::repo::monitors::use_zmnext(db.as_ref(), monitor_id).await,
+            Some(db) => crate::repo::zmnext_monitor::is_enabled(db.as_ref(), monitor_id).await,
             None => false,
         }
     }

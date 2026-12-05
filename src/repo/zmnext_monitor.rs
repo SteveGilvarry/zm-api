@@ -1,0 +1,52 @@
+//! DB query layer for the zm-api-owned `zmnext_monitor` table: the per-monitor
+//! switch between a zm-next worker and legacy `zmc`.
+
+use sea_orm::*;
+
+use crate::entity::zmnext_monitor;
+
+/// Whether the monitor is switched to zm-next.
+///
+/// No row, a missing table (owned migrations failed or have not run) or any
+/// other DB error reads as `false`, so a monitor falls back to `zmc` rather
+/// than losing capture.
+pub async fn is_enabled<C: ConnectionTrait>(db: &C, monitor_id: u32) -> bool {
+    match zmnext_monitor::Entity::find_by_id(monitor_id).one(db).await {
+        Ok(row) => row.is_some_and(|r| r.enabled),
+        Err(e) => {
+            tracing::debug!("zmnext_monitor lookup for monitor {monitor_id} failed: {e}");
+            false
+        }
+    }
+}
+
+/// Switch the monitor to zm-next (`true`) or back to `zmc` (`false`).
+pub async fn set_enabled<C: ConnectionTrait>(
+    db: &C,
+    monitor_id: u32,
+    enabled: bool,
+    now: jiff::civil::DateTime,
+) -> Result<(), DbErr> {
+    let now = crate::util::time::db_datetime(now);
+    match zmnext_monitor::Entity::find_by_id(monitor_id)
+        .one(db)
+        .await?
+    {
+        Some(row) => {
+            let mut active: zmnext_monitor::ActiveModel = row.into();
+            active.enabled = Set(enabled);
+            active.updated_at = Set(now);
+            active.update(db).await?;
+        }
+        None => {
+            zmnext_monitor::ActiveModel {
+                monitor_id: Set(monitor_id),
+                enabled: Set(enabled),
+                updated_at: Set(now),
+            }
+            .insert(db)
+            .await?;
+        }
+    }
+    Ok(())
+}
