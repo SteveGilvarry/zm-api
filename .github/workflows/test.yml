@@ -13,6 +13,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI builds start from a cache and are never rebuilt in place, so incremental
+  # state only costs disk (several GB of target/debug/incremental).
+  CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
 
 jobs:
@@ -129,7 +132,7 @@ jobs:
         run: cargo test --all-features --verbose
 
       - name: Run integration tests
-        run: cargo test --no-fail-fast --test '*' -- --include-ignored
+        run: cargo test --all-features --no-fail-fast --test '*' -- --include-ignored
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
           # Tests that act on the whole database get one of their own (tests/common/isolated.rs).
@@ -236,7 +239,7 @@ jobs:
           MYSQL_DATABASE: zm_test
 
       - name: Run integration tests
-        run: cargo test --no-fail-fast --test '*' -- --include-ignored
+        run: cargo test --all-features --no-fail-fast --test '*' -- --include-ignored
         env:
           DATABASE_URL: mysql://zm_test_user:zm_test_pass@127.0.0.1:3307/zm_test
           # Tests that act on the whole database get one of their own (tests/common/isolated.rs).
