@@ -1,7 +1,7 @@
 // Integration tests with real database
 // Run with: cargo test --test handlers_devices_integration -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::body::{self, Body};
 use axum::http::{header, Request, StatusCode};

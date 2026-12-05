@@ -97,6 +97,10 @@ cargo test --all-features
 
 # Run ignored integration tests (requires DB; see below)
 APP_PROFILE=test-db cargo test --test '*' -- --include-ignored
+
+# The integration tests are one binary (tests/integration.rs); run one file's
+# tests by filtering on its module name
+APP_PROFILE=test-db cargo test --test integration it_events:: -- --include-ignored
 ```
 
 ## Configuration

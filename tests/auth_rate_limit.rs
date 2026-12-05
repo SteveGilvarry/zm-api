@@ -6,7 +6,7 @@
 //! limiter regardless of the handler outcome. The harness injects a fixed
 //! `ConnectInfo`, so every request shares one rate-limit bucket.
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::harness::TestApp;

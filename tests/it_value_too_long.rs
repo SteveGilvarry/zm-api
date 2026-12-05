@@ -11,7 +11,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_value_too_long -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::harness::{superuser_token, TestApp};

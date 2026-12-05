@@ -4,7 +4,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_menu_reset -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::unique_name;

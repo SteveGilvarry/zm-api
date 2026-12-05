@@ -2,7 +2,7 @@
 // Run with: cargo test --test handlers_filters_zones_snapshots_streaming_integration -- --include-ignored
 #![allow(clippy::needless_borrows_for_generic_args)]
 
-mod common;
+use crate::common;
 
 use axum::body::{self, Body};
 use axum::http::{header, Request, StatusCode};

@@ -7,7 +7,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_event_media -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_monitor, insert_storage, unique_name, RowGuard};

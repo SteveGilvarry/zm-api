@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_group_scope -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{insert_group, insert_user_with_id, RowGuard};

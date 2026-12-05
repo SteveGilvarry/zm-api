@@ -4,7 +4,7 @@
 //! Requires the test database:
 //!   APP_PROFILE=test-db cargo nextest run --test it_roles --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{unique_name, RowGuard};

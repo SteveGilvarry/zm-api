@@ -1,7 +1,7 @@
 //! Tests for the cross-cutting HTTP middleware stack: security headers and
 //! response compression. Run without a database.
 
-mod common;
+use crate::common;
 
 use axum::{
     body::Body,

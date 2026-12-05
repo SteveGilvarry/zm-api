@@ -9,7 +9,7 @@
 //! Drives the real router, so it tests the layer as wired rather than the
 //! config in isolation.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -8,7 +8,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_network -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -2,7 +2,7 @@
 //! disagrees with the OpenAPI document (#237), and passes one that agrees.
 //! A stand-in router answers documented paths, so no database is needed.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

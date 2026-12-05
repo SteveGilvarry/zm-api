@@ -4,7 +4,7 @@
 //! layer is purely in-memory, and logout's single `UPDATE Users` is served by
 //! a mock exec result — no real database needed.
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::harness::{token_for, TestApp};

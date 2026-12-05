@@ -1,7 +1,7 @@
 //! Smoke test for the shared integration-test harness (`tests/common`).
 //! Uses the mock-database harness so it runs in the standard `cargo test`.
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::assertions::assert_error;

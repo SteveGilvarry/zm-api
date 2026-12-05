@@ -8,7 +8,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_devices -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::assertions::{assert_error, assert_status};

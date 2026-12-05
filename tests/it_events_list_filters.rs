@@ -7,7 +7,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_events_list_filters -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{insert_monitor, unique_name, RowGuard};

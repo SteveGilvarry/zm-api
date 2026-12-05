@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_monitor_zones -- --include-ignored
 
-mod common;
+use crate::common;
 
 use common::fixtures::{unique_name, RowGuard};
 use common::harness::{superuser_token, TestApp};

@@ -9,7 +9,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_real_users -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::collections::HashSet;
 

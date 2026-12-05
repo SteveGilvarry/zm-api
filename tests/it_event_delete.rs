@@ -8,7 +8,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_event_delete -- --include-ignored
 
-mod common;
+use crate::common;
 
 use common::fixtures::{insert_monitor, insert_storage, unique_name, RowGuard};
 use common::harness::{superuser_token, TestApp};

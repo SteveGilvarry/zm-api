@@ -7,7 +7,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_daemon_control -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

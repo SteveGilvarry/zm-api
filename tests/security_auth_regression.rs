@@ -2,7 +2,7 @@
 //! authentication middleware. These run without a database — the auth layer
 //! rejects the request before any handler (and therefore any DB query) runs.
 
-mod common;
+use crate::common;
 
 use axum::{
     body::Body,

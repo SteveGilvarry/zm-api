@@ -7,7 +7,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo test --test it_cluster -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

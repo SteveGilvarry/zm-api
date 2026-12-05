@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_discovery_onboard -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::harness::{token_with, TestApp};

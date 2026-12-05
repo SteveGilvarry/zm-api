@@ -3,7 +3,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_monitor_linked -- --include-ignored
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::fixtures::{grant_monitor_permission, insert_monitor, insert_user_with_id, RowGuard};

@@ -8,7 +8,7 @@
 //!
 //!   APP_PROFILE=test-db cargo test --test it_zmnext_control -- --include-ignored
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

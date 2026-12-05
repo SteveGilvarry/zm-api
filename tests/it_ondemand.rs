@@ -13,7 +13,7 @@
 //! directory holding `stream_{ZMNEXT_TEST_MONITOR_ID}.sock` (default id 1)
 //! served by a zm-core pipeline with `store_snapshot`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

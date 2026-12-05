@@ -3,7 +3,7 @@
 //! Requires the test database — run with:
 //!   APP_PROFILE=test-db cargo nextest run --test it_frame_images --run-ignored all
 
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_monitor, insert_storage, unique_name, RowGuard};
