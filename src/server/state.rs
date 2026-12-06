@@ -53,6 +53,8 @@ pub struct AppState {
     pub media_job_wake: Arc<tokio::sync::Notify>,
     /// The live event stream's hub (`GET /api/v3/events/stream`).
     pub event_hub: Arc<crate::service::event_stream::EventHub>,
+    /// Live detection boxes from zm-next workers, for the subscribed streams.
+    pub detection_hub: Arc<crate::service::detection_stream::DetectionHub>,
     /// Live WebRTC sessions started by a viewer's offer (WHEP).
     pub whep: Arc<crate::streaming::live::whep::WhepSessions>,
     /// Where media jobs are kept: zm-api's table if the database has it,
@@ -140,6 +142,7 @@ impl AppState {
         // (probing the DB only when enabled) and creates its schema; off by
         // default → a no-op store. Built early so the zm-next ingest can index
         // event embeddings at ingest time.
+        let detection_hub = Arc::new(crate::service::detection_stream::DetectionHub::default());
         let search_service = Some(Arc::new(
             SearchService::new(http.clone(), db.clone(), config.search.clone()).await,
         ));
@@ -149,7 +152,7 @@ impl AppState {
             source_router,
             live_coordinator,
             snapshot_service,
-        } = live_services(&config, &db, &search_service);
+        } = live_services(&config, &db, &search_service, &detection_hub);
 
         // Initialize the motion-synopsis service. Always constructed (it only
         // needs the db + config) so the endpoints can report a clear "disabled"
@@ -371,6 +374,7 @@ impl AppState {
             cluster,
             media_job_wake: Arc::new(tokio::sync::Notify::new()),
             event_hub: Default::default(),
+            detection_hub,
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
@@ -402,6 +406,8 @@ impl AppState {
             db.clone(),
             config.synopsis.clone(),
         )));
+        let detection_hub =
+            std::sync::Arc::new(crate::service::detection_stream::DetectionHub::default());
         let search_service = Some(std::sync::Arc::new(SearchService::disabled(
             config.search.clone(),
         )));
@@ -426,6 +432,7 @@ impl AppState {
             cluster: std::sync::Arc::new(crate::cluster::Cluster::single()),
             media_job_wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             event_hub: Default::default(),
+            detection_hub,
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
@@ -435,7 +442,12 @@ impl AppState {
     /// Turn on live view the way [`AppState::new`] does, from this state's
     /// `config.streaming` (for tests that run against a fake zmc).
     pub fn enable_live_streaming(&mut self) {
-        let live = live_services(&self.config, &self.db, &self.search_service);
+        let live = live_services(
+            &self.config,
+            &self.db,
+            &self.search_service,
+            &self.detection_hub,
+        );
         self.hls_session_manager = live.hls_session_manager;
         self.source_router = live.source_router;
         self.live_coordinator = live.live_coordinator;
@@ -557,6 +569,7 @@ pub fn live_services(
     config: &configure::AppConfig,
     db: &Arc<DatabaseConnection>,
     search_service: &Option<Arc<SearchService>>,
+    detection_hub: &Arc<crate::service::detection_stream::DetectionHub>,
 ) -> LiveServices {
     // Initialize HLS session manager (Phase 3)
     let hls_session_manager = if config.streaming.hls.enabled {
@@ -591,7 +604,8 @@ pub fn live_services(
                 config.zmnext.ingest.clone(),
                 config.synopsis.clone(),
                 search_service.clone(),
-            );
+            )
+            .with_detection_hub(detection_hub.clone());
             tokio::spawn(ingestor.run(event_rx));
             tracing::info!("zm-next event ingest enabled");
         }

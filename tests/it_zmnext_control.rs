@@ -356,3 +356,91 @@ async fn monitor_events_stream_status_changes() {
     worker.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Live boxes reach a subscriber of the monitor they belong to, and only
+/// that monitor's. Also checks `?token=` works, for EventSource.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn monitor_detections_stream_its_own_boxes() {
+    use axum::body::Body;
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+    use zm_api::service::detection_stream::{LiveBox, LiveDetections};
+
+    let db = get_test_db().await.unwrap();
+    let monitor = insert_monitor(&db, "zmnext_boxes").await.unwrap();
+    let _mon = RowGuard::monitor(monitor.id);
+    let dir = sock_dir("boxes");
+
+    let mut state = AppState::for_test_with_db(get_test_db().await.unwrap());
+    state.source_router = Some(Arc::new(SourceRouter::from_zoneminder_config(
+        zm_api::configure::streaming::ZoneMinderConfig {
+            socks_path: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    )));
+    let hub = state.detection_hub.clone();
+    let app = common::schema::checked(zm_api::routes::create_router_app(state));
+    let req = axum::http::Request::builder()
+        .uri(format!(
+            "/api/v3/monitors/{}/detections?token={}",
+            monitor.id,
+            superuser_token()
+        ))
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            1,
+        ))))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+
+    let report = |monitor_id: u32, label: &str| LiveDetections {
+        monitor_id,
+        kind: "detection".to_string(),
+        time_us: Some(1),
+        pts_us: Some(2),
+        stream_id: Some(1),
+        frame_w: 640,
+        frame_h: 360,
+        boxes: vec![LiveBox {
+            label: Some(label.to_string()),
+            confidence: Some(0.9),
+            x: 0.5,
+            y: 0.25,
+            w: 0.25,
+            h: 0.5,
+            track_id: None,
+            zones: Vec::new(),
+        }],
+    };
+    hub.publish(report(monitor.id + 1, "car"));
+    hub.publish(report(monitor.id, "person"));
+
+    let mut body = resp.into_body().into_data_stream();
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !text.contains("event: detection") || !text.ends_with("\n\n") {
+        let chunk = tokio::time::timeout_at(deadline, body.next())
+            .await
+            .expect("an SSE event within 10s")
+            .expect("stream open")
+            .expect("chunk");
+        text.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(!text.contains("car"), "another monitor's box: {text}");
+    let data = text
+        .split("event: detection\ndata: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .expect("detection data");
+    let live: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(live["monitor_id"], monitor.id);
+    assert_eq!(live["boxes"][0]["label"], "person");
+    assert_eq!(live["boxes"][0]["x"], 0.5);
+    assert_eq!(live["frame_w"], 640);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

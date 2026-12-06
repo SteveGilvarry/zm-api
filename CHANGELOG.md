@@ -10,6 +10,13 @@ recognisable path forward.
 
 ### Added
 
+- **Live detection boxes.** `GET /api/v3/monitors/{monitor_id}/detections` is
+  a server-sent event stream of the boxes a zm-next worker finds, for drawing
+  over live video. Coordinates are fractions of the analysed frame (0 to 1),
+  so a box found on a sub stream lands in the right place over the main
+  stream. Motion regions come on the same stream as `motion` events. Accepts
+  `?token=` for `EventSource` (#321).
+
 - **A stable id for the install.** `GET /api/v3/system/identity` returns
   `install_id`, a UUID that stays the same across restarts, upgrades, a change
   of address or port, and a move to a new host with the same database. Every
@@ -370,6 +377,11 @@ recognisable path forward.
   inside the window. It now returns every event that overlaps it, so a
   timeline gets the bar for the event being recorded now and for events that
   cross either edge. One bound alone works as before (#306).
+- **zm-next: detections give the event its cause and score.** zm-next's
+  detectors send their list as `detections` with a `bbox` array per object.
+  zm-api read `objects` with separate `x`, `y`, `w` and `h`, found nothing,
+  and wrote events with no object labels and a score of 0. It now reads both
+  forms.
 - **zm-next: percent zones cover the right area.** ZoneMinder 1.37 and later
   store zone coordinates as percentages with decimals. zm-api parsed them as
   whole pixels, so a point with a decimal was dropped and a whole-number
