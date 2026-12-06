@@ -133,6 +133,11 @@ pub struct ZoneSpec {
     /// `coords` are 0-100 of the frame (`Zones.Units = 'Percent'`, what
     /// ZoneMinder 1.37 and later store), not pixels.
     pub percent: bool,
+    /// The same polygon as 0-100 of the frame, when it is known: as stored
+    /// for a percent zone, or worked out from the monitor's size for a
+    /// pixel zone. `decode_detect` gets this form, because it scales percent
+    /// to the frame it decodes, which need not be the monitor's size (#321).
+    pub percent_coords: Option<String>,
 }
 
 /// Map a ZoneMinder `ZoneType` to the string the zm-next `zones` plugin expects.
@@ -168,6 +173,13 @@ pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -
             } else {
                 z.coords.clone()
             };
+            let percent_coords = if percent {
+                Some(z.coords.clone())
+            } else if sized {
+                Some(pixels_to_percent(&z.coords, width, height))
+            } else {
+                None
+            };
             ZoneSpec {
                 name: z.name.clone(),
                 coords,
@@ -175,6 +187,7 @@ pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -
                 min_pixel_threshold: z.min_pixel_threshold,
                 max_pixel_threshold: z.max_pixel_threshold,
                 percent: percent && !sized,
+                percent_coords,
             }
         })
         .collect()
@@ -188,6 +201,20 @@ fn percent_to_pixels(coords: &str, width: u32, height: u32) -> String {
             let px = (x / 100.0 * f64::from(width)).round();
             let py = (y / 100.0 * f64::from(height)).round();
             format!("{px},{py}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Rewrite a pixel `Coords` string as percentages of the frame, to two
+/// decimals as ZoneMinder stores them.
+fn pixels_to_percent(coords: &str, width: u32, height: u32) -> String {
+    parse_coords(coords)
+        .into_iter()
+        .map(|[x, y]| {
+            let px = x / f64::from(width) * 100.0;
+            let py = y / f64::from(height) * 100.0;
+            format!("{px:.2},{py:.2}")
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -245,7 +272,7 @@ pub fn generate_pipeline(
         "conf_threshold": cfg.detect_conf_threshold,
         "roi_motion": true,
     });
-    let zone_specs = translate_zones(zones);
+    let zone_specs = detect_zones(zones);
     if !zone_specs.is_empty() {
         detect_cfg["zones"] = Value::Array(zone_specs);
     }
@@ -629,6 +656,25 @@ fn translate_zones(zones: &[ZoneSpec]) -> Vec<Value> {
         .collect()
 }
 
+/// Detection zones for `decode_detect`, in percent wherever the percent form
+/// is known. The plugin scales percent to the frame it decodes, so the zone
+/// stays in place when that frame is not the monitor's size: a sub stream, or
+/// a `Monitors.Width`/`Height` that no longer matches the camera (#321).
+fn detect_zones(zones: &[ZoneSpec]) -> Vec<Value> {
+    let as_percent: Vec<ZoneSpec> = zones
+        .iter()
+        .map(|z| match &z.percent_coords {
+            Some(coords) => ZoneSpec {
+                coords: coords.clone(),
+                percent: true,
+                ..z.clone()
+            },
+            None => z.clone(),
+        })
+        .collect();
+    translate_zones(&as_percent)
+}
+
 /// Turn `Privacy` [`ZoneSpec`]s into `privacy_mask` `regions` (each a polygon of
 /// `[x,y]` points), dropping any whose polygon fails to parse.
 fn privacy_regions(zones: &[ZoneSpec]) -> Vec<Value> {
@@ -909,6 +955,33 @@ mod tests {
         );
     }
 
+    /// #321: `decode_detect` gets percent, which it scales to the frame it
+    /// decodes. A pixel zone is converted with the monitor's size, and stays
+    /// pixels only when that size is unknown.
+    #[test]
+    fn decode_detect_zones_go_out_in_percent() {
+        let models = [
+            zone_model(Units::Percent, ZoneType::Active, "12.50,25.00 50,25 50,75"),
+            zone_model(Units::Pixels, ZoneType::Active, "0,0 640,0 640,480"),
+        ];
+        let zones = detect_zones(&zone_specs_from_models(&models, 1920, 1080));
+        assert_eq!(zones[0]["points"], json!([[12.5, 25], [50, 25], [50, 75]]));
+        assert_eq!(zones[0]["units"], "percent");
+        assert_eq!(
+            zones[1]["points"],
+            json!([[0, 0], [33.33, 0], [33.33, 44.44]])
+        );
+        assert_eq!(zones[1]["units"], "percent");
+
+        let unsized_zones = detect_zones(&zone_specs_from_models(&models, 0, 0));
+        assert_eq!(unsized_zones[0]["units"], "percent");
+        assert_eq!(
+            unsized_zones[1]["points"],
+            json!([[0, 0], [640, 0], [640, 480]])
+        );
+        assert!(unsized_zones[1].get("units").is_none());
+    }
+
     /// With no frame size the points stay percent and say so. A privacy
     /// zone is left out, since privacy_mask reads pixels only.
     #[test]
@@ -947,6 +1020,7 @@ mod tests {
             min_pixel_threshold: Some(25),
             max_pixel_threshold: None,
             percent: false,
+            percent_coords: None,
         }];
         let p = generate_pipeline(
             7,
@@ -1109,6 +1183,7 @@ mod tests {
             min_pixel_threshold: None,
             max_pixel_threshold: None,
             percent: false,
+            percent_coords: None,
         }];
         let known = super::super::graph::zmnext_plugin_kinds();
         for (zones, cfg, synopsis) in [(&[][..], &mqtt, true), (&privacy[..], &mqtt, false)] {
@@ -1437,6 +1512,7 @@ mod tests {
                 min_pixel_threshold: Some(25),
                 max_pixel_threshold: None,
                 percent: false,
+                percent_coords: None,
             },
             ZoneSpec {
                 name: "Road".to_string(),
@@ -1445,6 +1521,7 @@ mod tests {
                 min_pixel_threshold: None,
                 max_pixel_threshold: None,
                 percent: false,
+                percent_coords: None,
             },
         ];
         let p = compose_pipeline(
@@ -1498,6 +1575,7 @@ mod tests {
                 min_pixel_threshold: Some(25),
                 max_pixel_threshold: None,
                 percent: false,
+                percent_coords: None,
             },
             ZoneSpec {
                 name: "Neighbour".to_string(),
@@ -1506,6 +1584,7 @@ mod tests {
                 min_pixel_threshold: None,
                 max_pixel_threshold: None,
                 percent: false,
+                percent_coords: None,
             },
         ];
         let p = generate_pipeline(
@@ -1559,6 +1638,7 @@ mod tests {
             min_pixel_threshold: None,
             max_pixel_threshold: None,
             percent: false,
+            percent_coords: None,
         }];
         let p = compose_pipeline(
             1,

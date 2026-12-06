@@ -365,6 +365,13 @@ recognisable path forward.
   None, or one marked deleted, still started a capture process. Daemon
   entries of deleted monitors also stayed in `/system/status`; they now go
   once the process has stopped (#319).
+- **zm-next: detection zones go to `decode_detect` in percent.** zm-api sent
+  them as pixels of the monitor's width and height, which put a zone in the
+  wrong place whenever the detector decoded a frame of another size: a sub
+  stream, or a camera whose resolution no longer matched the monitor's
+  settings. `decode_detect` scales percent to the frame it decodes. A pixel
+  zone is converted using the monitor's size. Privacy regions stay in pixels,
+  which is all `privacy_mask` reads (#321).
 - **An event window includes the event still recording.** `GET /events` with
   both `start_time` and `end_time` returned only events that began and ended
   inside the window. It now returns every event that overlaps it, so a
