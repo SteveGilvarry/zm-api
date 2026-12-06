@@ -297,6 +297,20 @@ jobs:
           Rename-Item $zip ffmpeg
           "$env:GITHUB_WORKSPACE/ffmpeg/bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
+      # The runner's OpenSSL keeps its import libraries in a subfolder of lib
+      # (lib\VC\x64\MD in current images), which openssl-sys doesn't search.
+      - name: Locate OpenSSL
+        shell: pwsh
+        run: |
+          $lib = Get-ChildItem "$env:OPENSSL_DIR\lib" -Recurse -Filter libssl.lib |
+            Where-Object { $_.DirectoryName -notmatch '\\MT|static' } |
+            Select-Object -First 1
+          if (-not $lib) { throw "libssl.lib not found under $env:OPENSSL_DIR\lib" }
+          Write-Host "OpenSSL import libraries: $($lib.DirectoryName)"
+          "OPENSSL_LIB_DIR=$($lib.DirectoryName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "OPENSSL_INCLUDE_DIR=$env:OPENSSL_DIR\include" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$env:OPENSSL_DIR\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
