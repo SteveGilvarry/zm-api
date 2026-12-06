@@ -18,10 +18,11 @@ use windows_sys::Win32::Security::Authorization::{
     TRUSTEE_IS_USER, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetAce, GetLengthSid, GetTokenInformation, IsWellKnownSid, TokenUser,
+    EqualSid, GetAce, GetLengthSid, GetTokenInformation, IsWellKnownSid, TokenOwner, TokenUser,
     WinBuiltinAdministratorsSid, WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACL,
     DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
+    PSECURITY_DESCRIPTOR, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_INFORMATION_CLASS,
+    TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_READ_DATA};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -40,29 +41,57 @@ fn win32(code: u32) -> io::Result<()> {
     }
 }
 
-/// This process's account SID, as owned bytes (`PSID` points into them).
-fn current_user_sid() -> io::Result<Vec<u8>> {
+/// One SID from this process's token, as owned bytes (`PSID` points into
+/// them). `class` is TokenUser or TokenOwner.
+fn token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u8>> {
     // SAFETY: plain Win32 calls; the token handle is closed before returning
-    // and the TOKEN_USER buffer outlives every read of it.
+    // and the buffer outlives every read of it.
     unsafe {
         let mut token: HANDLE = null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut len = 0u32;
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
+        GetTokenInformation(token, class, null_mut(), 0, &mut len);
         let mut buf = vec![0u8; len as usize];
-        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        let ok = GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut len);
         let err = io::Error::last_os_error();
         CloseHandle(token);
         if ok == 0 {
             return Err(err);
         }
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let sid = user.User.Sid;
+        let sid = if class == TokenUser {
+            (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid
+        } else {
+            (*(buf.as_ptr() as *const TOKEN_OWNER)).Owner
+        };
         let n = GetLengthSid(sid) as usize;
         Ok(std::slice::from_raw_parts(sid as *const u8, n).to_vec())
     }
+}
+
+/// This process's account SID.
+fn current_user_sid() -> io::Result<Vec<u8>> {
+    token_sid(TokenUser)
+}
+
+/// The SIDs that own what this process creates: its account and, when they
+/// differ, the token's default owner. An elevated administrator's files are
+/// owned by the Administrators group, not the account.
+fn own_sids() -> io::Result<Vec<Vec<u8>>> {
+    let user = current_user_sid()?;
+    let owner = token_sid(TokenOwner)?;
+    Ok(if owner == user {
+        vec![user]
+    } else {
+        vec![user, owner]
+    })
+}
+
+fn is_one_of(sid: PSID, sids: &[Vec<u8>]) -> bool {
+    // SAFETY: `sid` is a valid SID and every entry holds a whole SID.
+    sids.iter()
+        .any(|s| unsafe { EqualSid(sid, s.as_ptr() as PSID) } != 0)
 }
 
 /// This process's account SID in string form (`S-1-5-...`), for zm-core's
@@ -92,9 +121,10 @@ impl Drop for Descriptor {
     }
 }
 
-/// Whether this process's account owns `path`.
+/// Whether `path` is owned by this process's account (or, when elevated, by
+/// the token's default owner, which is what owns the files it creates).
 pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
-    let me = current_user_sid()?;
+    let me = own_sids()?;
     let name = wide(path);
     let mut owner: PSID = null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -112,7 +142,7 @@ pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
             &mut sd,
         ))?;
         let _sd = Descriptor(sd);
-        Ok(EqualSid(owner, me.as_ptr() as PSID) != 0)
+        Ok(is_one_of(owner, &me))
     }
 }
 
@@ -152,9 +182,11 @@ pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `path`'s DACL lets an account other than its owner, SYSTEM or the
-/// Administrators group read it. A missing (NULL) DACL lets everyone in.
+/// Whether `path`'s DACL lets an account other than its owner, this process's
+/// account, SYSTEM or the Administrators group read it. A missing (NULL) DACL
+/// lets everyone in.
 pub fn others_can_read(path: &Path) -> io::Result<bool> {
+    let me = own_sids()?;
     let name = wide(path);
     let mut owner: PSID = null_mut();
     let mut dacl: *mut ACL = null_mut();
@@ -188,6 +220,7 @@ pub fn others_can_read(path: &Path) -> io::Result<bool> {
             }
             let sid = &allowed.SidStart as *const u32 as PSID;
             let trusted = EqualSid(sid, owner) != 0
+                || is_one_of(sid, &me)
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
                 || IsWellKnownSid(sid, WinCreatorOwnerSid) != 0;

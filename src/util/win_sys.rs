@@ -104,11 +104,16 @@ mod tests {
     }
 
     #[test]
-    fn hostname_matches_the_environment() {
-        let name = hostname().unwrap();
-        let computer = std::env::var("COMPUTERNAME").unwrap();
-        // COMPUTERNAME is the upper-case NetBIOS form of the same name.
-        assert!(name.to_uppercase().starts_with(&computer));
+    fn hostname_matches_hostname_exe() {
+        // COMPUTERNAME is the NetBIOS name, which can differ from the DNS
+        // host name (it does on GitHub's runners); hostname.exe prints the
+        // DNS one.
+        let out = std::process::Command::new("hostname").output().unwrap();
+        let expected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(
+            hostname().unwrap().eq_ignore_ascii_case(&expected),
+            "{expected}"
+        );
     }
 
     #[test]
