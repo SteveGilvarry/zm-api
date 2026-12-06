@@ -13100,6 +13100,86 @@
         ]
       }
     },
+    "/api/v3/monitors/{monitor_id}/detections": {
+      "get": {
+        "tags": [
+          "Live Streaming"
+        ],
+        "summary": "Stream a monitor's live detection boxes (server-sent events)",
+        "description": "For drawing boxes over live video. Each event is named `detection`\n(objects) or `motion` (regions that moved) and carries a `LiveDetections`:\nthe boxes found in one analysed frame.\n\nBox coordinates are fractions of the analysed frame, 0 to 1, with the\norigin at the top left. Multiply by the size of the video on screen. This\nholds whichever of the camera's streams was analysed, so a box found on a\nsub stream lands in the right place over the main stream.\n\nA detector reports only frames where it found something. Clear the boxes\nwhen nothing has arrived for about a second. Events are sent as the worker\nreports them, so over a low-latency view (WebRTC) the boxes sit on the\npicture, and over HLS they run ahead of it by the player's delay.\n\nOnly monitors run by a zm-next worker report boxes. Accepts `?token=` for\n`EventSource`. A `lagged` event means the client fell behind and missed\nsome.",
+        "operationId": "streamMonitorDetections",
+        "parameters": [
+          {
+            "name": "monitor_id",
+            "in": "path",
+            "description": "Monitor/Camera ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of `LiveDetections`",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveDetections"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Monitor not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Live streaming disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
     "/api/v3/monitors/{monitor_id}/events": {
       "get": {
         "tags": [
@@ -30616,6 +30696,134 @@
               "null"
             ],
             "description": "`on` or `off`."
+          }
+        }
+      },
+      "LiveBox": {
+        "type": "object",
+        "description": "One box, as fractions of the analysed frame.",
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "properties": {
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "0 to 1. Absent for a motion region."
+          },
+          "h": {
+            "type": "number",
+            "format": "float",
+            "description": "Height, as a fraction of the frame's height."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The object's class. Absent for a motion region."
+          },
+          "track_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The tracker's id for this object, when the pipeline has a tracker."
+          },
+          "w": {
+            "type": "number",
+            "format": "float",
+            "description": "Width, as a fraction of the frame's width."
+          },
+          "x": {
+            "type": "number",
+            "format": "float",
+            "description": "Left edge, 0 (left of the frame) to 1 (right)."
+          },
+          "y": {
+            "type": "number",
+            "format": "float",
+            "description": "Top edge, 0 (top of the frame) to 1 (bottom)."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the zones the box falls in."
+          }
+        }
+      },
+      "LiveDetections": {
+        "type": "object",
+        "description": "The boxes found in one analysed frame.",
+        "required": [
+          "monitor_id",
+          "kind",
+          "frame_w",
+          "frame_h",
+          "boxes"
+        ],
+        "properties": {
+          "boxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveBox"
+            }
+          },
+          "frame_h": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Height of the analysed frame in pixels.",
+            "minimum": 0
+          },
+          "frame_w": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Width of the analysed frame in pixels, should a client want them back.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "`detection` (objects) or `motion` (regions that moved)."
+          },
+          "monitor_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pts_us": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The analysed frame's own timestamp, in microseconds on that stream's\nclock. Two streams of one camera do not share a clock."
+          },
+          "stream_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Which of the camera's streams was analysed.",
+            "minimum": 0
+          },
+          "time_us": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the worker reported it, in microseconds since the Unix epoch.",
+            "minimum": 0
           }
         }
       },

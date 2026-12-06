@@ -39,16 +39,47 @@ pub struct DetectedObject {
     /// ZoneMinder zone the detection fell in, when zone mapping is enabled.
     #[serde(default)]
     pub zone_id: Option<u32>,
+    /// `[x, y, w, h]`, the form zm-next's detectors send. Read it through
+    /// [`DetectedObject::rect`].
+    #[serde(default)]
+    pub bbox: Option<[f32; 4]>,
+    /// Names of the zones the box falls in.
+    #[serde(default)]
+    pub zones: Vec<String>,
+}
+
+impl DetectedObject {
+    /// The box as `[x, y, w, h]` in pixels of the analysed frame, from
+    /// `bbox` or from the separate `x`/`y`/`w`/`h` keys.
+    pub fn rect(&self) -> [f32; 4] {
+        self.bbox.unwrap_or([self.x, self.y, self.w, self.h])
+    }
 }
 
 /// `detection` (0x0301) `json_detail`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DetectionDetail {
-    #[serde(default)]
+    /// zm-next's detectors call this list `detections`.
+    #[serde(default, alias = "detections")]
     pub objects: Vec<DetectedObject>,
-    /// pts (microseconds) of the frame the detection ran on.
-    #[serde(default)]
+    /// pts (microseconds) of the frame the detection ran on. zm-next sends
+    /// it as `pts_usec`.
+    #[serde(default, alias = "pts_usec")]
     pub frame_pts_us: Option<i64>,
+    /// The event's `type`: `detection`, `motion` or `zone_motion`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Which of the camera's streams was analysed.
+    #[serde(default)]
+    pub stream_id: Option<u32>,
+    /// Size of the analysed frame, which the boxes are in pixels of.
+    #[serde(default)]
+    pub frame_w: Option<u32>,
+    #[serde(default)]
+    pub frame_h: Option<u32>,
+    /// A `motion` event's regions, each `[x, y, w, h]`.
+    #[serde(default)]
+    pub regions: Vec<[f32; 4]>,
 }
 
 impl DetectionDetail {
@@ -381,6 +412,22 @@ mod tests {
         assert_eq!(d.cause_summary(), "person, car");
         // Peak confidence 0.91 → 91.
         assert_eq!(d.peak_score(), 91);
+    }
+
+    /// The event zm-next's `decode_detect` sends. Its list is `detections`
+    /// and each box is a `bbox` array; read as `objects` with `x`/`y`/`w`/`h`
+    /// it gave no labels and a score of 0.
+    #[test]
+    fn detection_parses_the_event_decode_detect_sends() {
+        let json = r#"{"type":"detection","stream_id":1,"pts_usec":123,"frame_w":640,"frame_h":360,
+            "detections":[{"label":"person","confidence":0.9,"bbox":[232.7,189.0,99.5,53.4],"class_id":0}]}"#;
+        let d = DetectionDetail::parse(json).unwrap();
+        assert_eq!(d.cause_summary(), "person");
+        assert_eq!(d.peak_score(), 90);
+        assert_eq!(d.objects[0].rect(), [232.7, 189.0, 99.5, 53.4]);
+        assert_eq!(d.frame_pts_us, Some(123));
+        assert_eq!((d.frame_w, d.frame_h), (Some(640), Some(360)));
+        assert_eq!(d.kind.as_deref(), Some("detection"));
     }
 
     #[test]

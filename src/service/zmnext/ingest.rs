@@ -124,6 +124,8 @@ pub struct EventIngestor {
     /// Cached active monitoring-state id. `Events.StateId` is NOT NULL with no
     /// DB default, so every Events row must carry one.
     active_state_id: Option<u32>,
+    /// Where live boxes go, for clients drawing them over the video.
+    detections: Option<Arc<crate::service::detection_stream::DetectionHub>>,
 }
 
 impl EventIngestor {
@@ -141,7 +143,17 @@ impl EventIngestor {
             open: HashMap::new(),
             dims: HashMap::new(),
             active_state_id: None,
+            detections: None,
         }
+    }
+
+    /// Also publish each detection's boxes to `hub`.
+    pub fn with_detection_hub(
+        mut self,
+        hub: Arc<crate::service::detection_stream::DetectionHub>,
+    ) -> Self {
+        self.detections = Some(hub);
+        self
     }
 
     /// Resolve and cache the active monitoring-state id used for `Events.StateId`
@@ -224,6 +236,14 @@ impl EventIngestor {
             .as_deref()
             .and_then(|j| DetectionDetail::parse(j).ok())
             .unwrap_or_default();
+        // Live boxes first: a viewer should not wait on the database.
+        if let Some(hub) = self.detections.as_ref().filter(|h| h.has_subscribers()) {
+            if let Some(live) =
+                crate::service::detection_stream::normalise(monitor_id, &detail, ev.wall_clock_us)
+            {
+                hub.publish(live);
+            }
+        }
         let when = event_time(ev);
         let cause = non_empty(detail.cause_summary());
         let score = detail.peak_score();

@@ -97,6 +97,12 @@ pub fn add_live_routes(router: Router<AppState>, state: AppState) -> Router<AppS
             get(live::stream_monitor_events)
                 .route_layer(axum::middleware::from_fn(media_auth_middleware)),
         )
+        // Live detection boxes, for EventSource clients as well.
+        .route(
+            "/api/v3/monitors/{monitor_id}/detections",
+            get(live::stream_monitor_detections)
+                .route_layer(axum::middleware::from_fn(media_auth_middleware)),
+        )
         .route(
             "/api/v3/monitors/{monitor_id}/describe",
             post(live::describe_monitor).route_layer(axum::middleware::from_fn(auth_middleware)),

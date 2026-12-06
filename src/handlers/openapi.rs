@@ -251,6 +251,7 @@ use crate::util::claim::UserClaims;
         crate::handlers::live::take_monitor_snapshot,
         crate::handlers::live::describe_monitor,
         crate::handlers::live::stream_monitor_events,
+        crate::handlers::live::stream_monitor_detections,
         crate::handlers::live::webrtc_websocket_handler,
 
         // logs
@@ -468,6 +469,8 @@ use crate::util::claim::UserClaims;
             crate::streaming::source::worker_status::StreamHealth,
             crate::streaming::source::worker_status::StreamState,
             crate::streaming::source::worker_status::StatusChange,
+            crate::service::detection_stream::LiveDetections,
+            crate::service::detection_stream::LiveBox,
             crate::service::zmnext::control::PathError,
             // zm-next on-demand commands
             crate::dto::request::monitor_ondemand::DescribeNowRequest,

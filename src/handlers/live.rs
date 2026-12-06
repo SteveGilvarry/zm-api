@@ -1642,6 +1642,123 @@ fn status_changes(
     )
 }
 
+/// Stream a monitor's live detection boxes (server-sent events)
+///
+/// For drawing boxes over live video. Each event is named `detection`
+/// (objects) or `motion` (regions that moved) and carries a `LiveDetections`:
+/// the boxes found in one analysed frame.
+///
+/// Box coordinates are fractions of the analysed frame, 0 to 1, with the
+/// origin at the top left. Multiply by the size of the video on screen. This
+/// holds whichever of the camera's streams was analysed, so a box found on a
+/// sub stream lands in the right place over the main stream.
+///
+/// A detector reports only frames where it found something. Clear the boxes
+/// when nothing has arrived for about a second. Events are sent as the worker
+/// reports them, so over a low-latency view (WebRTC) the boxes sit on the
+/// picture, and over HLS they run ahead of it by the player's delay.
+///
+/// Only monitors run by a zm-next worker report boxes. Accepts `?token=` for
+/// `EventSource`. A `lagged` event means the client fell behind and missed
+/// some.
+#[utoipa::path(
+    get,
+    path = "/api/v3/monitors/{monitor_id}/detections",
+    operation_id = "streamMonitorDetections",
+    tag = "Live Streaming",
+    params(("monitor_id" = u32, Path, description = "Monitor/Camera ID")),
+    responses(
+        (status = 200, description = "text/event-stream of `LiveDetections`", content_type = "text/event-stream", body = crate::service::detection_stream::LiveDetections),
+        (status = 401, description = "Unauthorized", body = AppResponseError),
+        (status = 404, description = "Monitor not found", body = AppResponseError),
+        (status = 503, description = "Live streaming disabled", body = AppResponseError)
+    ),
+    security(("jwt" = []))
+)]
+pub async fn stream_monitor_detections(
+    State(state): State<AppState>,
+    Path(monitor_id): Path<u32>,
+    scope: crate::service::monitor_acl::MonitorScope,
+    claims: Option<axum::Extension<crate::util::claim::UserClaims>>,
+    grant: Option<axum::Extension<crate::service::media_grant::MediaGrant>>,
+) -> AppResult<
+    axum::response::sse::Sse<
+        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+    >,
+> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use tokio::sync::broadcast::error::RecvError;
+    let viewer = match (claims, grant) {
+        (Some(c), _) => Viewer {
+            uid: c.uid,
+            since: c.iat,
+        },
+        (None, Some(g)) => Viewer {
+            uid: g.uid,
+            since: crate::util::time::unix_now(),
+        },
+        (None, None) => {
+            return Err(AppError::UnauthorizedError(
+                "Authentication required".to_string(),
+            ))
+        }
+    };
+    crate::service::monitor::get_by_id(&state, monitor_id, &scope).await?;
+    let router = state.source_router.clone().ok_or_else(|| {
+        AppError::ServiceUnavailableError("live streaming is disabled".to_string())
+    })?;
+    let rx = state.detection_hub.subscribe();
+    // The boxes come off the monitor's socket: make sure something reads it.
+    router.ensure_warm(monitor_id).await;
+
+    let mut recheck = tokio::time::interval(crate::streaming::live::whep::RECHECK);
+    recheck.reset();
+    let stream = futures_util::stream::unfold(
+        (rx, recheck, state),
+        move |(mut rx, mut recheck, state)| async move {
+            loop {
+                tokio::select! {
+                    r = rx.recv() => match r {
+                        Ok(live) if live.monitor_id == monitor_id => {
+                            let event = Event::default()
+                                .event(live.kind.clone())
+                                .json_data(&*live)
+                                .unwrap_or_else(|_| Event::default().event(live.kind.clone()));
+                            return Some((Ok(event), (rx, recheck, state)));
+                        }
+                        Ok(_) => continue,
+                        Err(RecvError::Lagged(n)) => {
+                            let event = Event::default().event("lagged").data(n.to_string());
+                            return Some((Ok(event), (rx, recheck, state)));
+                        }
+                        Err(RecvError::Closed) => return None,
+                    },
+                    // The stream is open-ended, so the login that opened it
+                    // says nothing about now.
+                    _ = recheck.tick() => {
+                        if let Err(e) = crate::service::media_grant::check_viewer(
+                            &state,
+                            viewer.uid,
+                            viewer.since,
+                            crate::util::authz::Feature::Stream,
+                            monitor_id,
+                        )
+                        .await
+                        {
+                            info!(
+                                "detection stream for monitor {monitor_id}: user {} lost access ({e}); closing",
+                                viewer.uid
+                            );
+                            return None;
+                        }
+                    }
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
 // ============================================================================
 // Source Statistics
 // ============================================================================

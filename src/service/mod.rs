@@ -6,6 +6,7 @@ pub mod controls;
 pub mod cron_jobs;
 pub mod crontab;
 pub mod daemon;
+pub mod detection_stream;
 pub mod devices;
 #[cfg(feature = "onvif-discovery")]
 pub mod discovery;
