@@ -7,7 +7,7 @@
 *Rebuilding ZoneMinder's aging Perl/PHP API surface as a single, well-tested Rust service —
 with live streaming, fine-grained access control, and OpenAPI docs baked in.*
 
-[![Tests](https://github.com/SteveGilvarry/zm-api/actions/workflows/test.yml/badge.svg)](https://github.com/SteveGilvarry/zm-api/actions/workflows/test.yml)
+[![Tests](https://github.com/ZoneMinder/zm-api/actions/workflows/test.yml/badge.svg)](https://github.com/ZoneMinder/zm-api/actions/workflows/test.yml)
 ![Coverage](https://img.shields.io/badge/coverage-62%25-green)
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)
 ![Axum](https://img.shields.io/badge/Axum-0.8-blue)
@@ -36,13 +36,20 @@ package does not install on Ubuntu 24.04 or Debian 13. Raspberry Pi OS uses the
 Debian package of the same version. On any other release, build from source or
 ask for a target to be added.
 
-**Already running ZoneMinder?** Migrate its database before the first start —
-`zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm`. Only a fresh, empty database
-should use `zm-api-db up`. See `man 8 zm-api-db`.
+**This alpha needs ZoneMinder 1.39.57 or newer**, which today means a development build
+([zmrepo](https://zmrepo.zoneminder.com) has them). The stable 1.38 and 1.36 releases are
+too old: zm-api answers every API call with 503 on their databases and changes nothing.
+Playing a camera's sub stream needs 1.39.60.
 
-📖 **[Full documentation](https://stevegilvarry.github.io/zm-api/)** — install, configuration,
+**Already running ZoneMinder?** Back up its database, upgrade ZoneMinder itself, then
+install zm-api. It adopts the database on first start. Don't run `zm-api-db bridge` under a
+ZoneMinder you still use: it upgrades only the database, past what an older ZoneMinder
+works with, and has no undo. See
+[Upgrading](book/src/getting-started/upgrading.md).
+
+📖 **[Full documentation](https://zoneminder.com/zm-api/)** — install, configuration,
 deployment architecture, and a browsable
-**[API reference](https://stevegilvarry.github.io/zm-api/api/)** generated from the OpenAPI spec.
+**[API reference](https://zoneminder.com/zm-api/api/)** generated from the OpenAPI spec.
 
 Want to build from source or run a local dev setup instead? See **[Quick Start](#-quick-start)**.
 Packaging internals and the release process: **[`docs/deployment.md`](docs/deployment.md)**.
@@ -317,7 +324,7 @@ For development or platforms without a prebuilt package.
 
 ```bash
 # 1. Clone
-git clone https://github.com/SteveGilvarry/zm-api.git
+git clone https://github.com/ZoneMinder/zm-api.git
 cd zm-api
 
 # 2. Spin up a local test database (Docker)

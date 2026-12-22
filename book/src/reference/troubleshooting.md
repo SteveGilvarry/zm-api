@@ -47,6 +47,13 @@ own drop-in (`systemctl edit zm-api`, `SupplementaryGroups=<group>`). Name only
 groups that exist: one that does not makes systemd refuse to start the service
 (`status=216/GROUP`).
 
+## Every API call answers 503
+
+If the body says the ZoneMinder database is older than zm-api needs, upgrade
+ZoneMinder to that version or newer and restart zm-api. Don't reach for
+`zm-api-db bridge` while the older ZoneMinder is still in use. See
+[Upgrading](../getting-started/upgrading.md).
+
 ## The service starts but features are missing
 
 Migrations probably failed. zm-api only *warns* on migration failure at startup,

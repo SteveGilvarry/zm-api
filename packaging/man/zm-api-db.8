@@ -1,4 +1,4 @@
-.TH ZM-API-DB 8 "2026-08-22" "zm-api" "System Administration"
+.TH ZM-API-DB 8 "2026-12-23" "zm-api" "System Administration"
 .SH NAME
 zm-api\-db \- database migration and upgrade tool for zm-api
 .SH SYNOPSIS
@@ -29,15 +29,18 @@ this tool explicitly when upgrading, and read its output.
 .SH COMMANDS
 .TP
 .B bridge
-.B For an existing ZoneMinder database
-(1.26.0 or newer). Walks the embedded
+.B For a ZoneMinder database no older ZoneMinder still uses
+(1.26.0 or newer), such as a restored backup. Walks the embedded
 .I zm_update
 chain to bring the schema up to the version zm-api expects, converges triggers,
 stamps the baseline migration as already applied, then runs any remaining
 migrations.
 .IP
-This is the upgrade path from a stock ZoneMinder install, and the only correct
-first command for a database that has ZoneMinder tables in it.
+Do not run it under a ZoneMinder 1.38 or 1.36 that is still in use. It upgrades
+only the database and drops columns those releases read and write. Upgrade
+ZoneMinder itself instead; it upgrades its own database, and
+.B zm-api
+adopts the result at its next start.
 .TP
 .B up
 .B For a fresh, empty database only.
@@ -81,7 +84,7 @@ environment variable, then to the database ZoneMinder's
 names, so ZoneMinder's own account needs neither. The tool exits with status 2
 when none of these gives a URL.
 .SH EXAMPLES
-Upgrade an existing ZoneMinder database, having taken a backup first:
+Upgrade a ZoneMinder database without ZoneMinder, having taken a backup first:
 .PP
 .RS 4
 .EX

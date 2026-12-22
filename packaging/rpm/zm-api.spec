@@ -24,7 +24,7 @@ Release:        0.1.alpha1%{?dist}
 Summary:        ZoneMinder REST API and daemon supervisor
 
 License:        AGPL-3.0-or-later
-URL:            https://github.com/SteveGilvarry/zm-api
+URL:            https://github.com/ZoneMinder/zm-api
 Source0:        %{appname}-%{version}.tar.gz
 
 BuildRequires:  cargo

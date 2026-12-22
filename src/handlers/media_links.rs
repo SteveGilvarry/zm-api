@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header::HOST, HeaderMap};
 use axum::{Extension, Json};
 use garde::Validate;
@@ -94,12 +94,17 @@ pub async fn create_live_link(
 /// nothing else, and stops working when it expires or its user is logged
 /// out, disabled, or loses Stream access or the monitor. Needs
 /// `streaming.rtsp.enabled`.
+///
+/// `?stream=secondary` makes a link to the camera's sub stream.
 #[utoipa::path(
     post,
     path = "/api/v3/live/{monitor_id}/rtsp/link",
     operation_id = "createLiveRtspLink",
     tag = "Live Streaming",
-    params(("monitor_id" = u32, Path, description = "Monitor/Camera ID")),
+    params(
+        ("monitor_id" = u32, Path, description = "Monitor/Camera ID"),
+        crate::handlers::live::StreamQuery
+    ),
     request_body = CreateMediaLinkRequest,
     responses(
         (status = 200, description = "Signed RTSP link", body = RtspLinkResponse),
@@ -111,6 +116,7 @@ pub async fn create_live_link(
 pub async fn create_rtsp_link(
     State(state): State<AppState>,
     Path(monitor_id): Path<u32>,
+    Query(want): Query<crate::handlers::live::StreamQuery>,
     Extension(claims): Extension<UserClaims>,
     headers: HeaderMap,
     Json(req): Json<CreateMediaLinkRequest>,
@@ -148,10 +154,16 @@ pub async fn create_rtsp_link(
         &req,
         String::new(),
     )?;
-    let (url, tls_url) = crate::streaming::rtsp::link_urls(cfg, &host, monitor_id, &signed.token);
+    let (url, tls_url) =
+        crate::streaming::rtsp::link_urls(cfg, &host, monitor_id, &signed.token, want.stream);
+    let stream = state
+        .source_router
+        .as_ref()
+        .map_or(Default::default(), |r| r.resolve(monitor_id, want.stream));
     Ok(Json(RtspLinkResponse {
         url,
         tls_url,
+        stream,
         token: signed.token,
         expires_at: signed.expires_at,
     }))

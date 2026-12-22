@@ -151,6 +151,37 @@ ffplay -rtsp_transport tcp "rtsp://zm.example:8554/live/1?st=…"
   and the video. Use `rtsps://` where the player supports it (FFmpeg does, and
   doesn't check the certificate by default).
 
+## The camera's sub stream
+
+A grid of live tiles doesn't need every camera at full resolution. When a
+monitor has a **Source Second Path**, ZoneMinder (1.39.60 or later) relays
+that stream, usually the camera's low-resolution sub stream, and zm-api can
+serve it in place of the main stream. Nothing is transcoded. Ask for it with
+`?stream=secondary`:
+
+```
+GET  /api/v3/live/{monitor_id}/webrtc/ws?stream=secondary
+POST /api/v3/live/{monitor_id}/webrtc/whep?stream=secondary
+POST /api/v3/live/{monitor_id}/rtsp/link?stream=secondary
+```
+
+Each answer names the stream it serves, as `primary` or `secondary`. The
+WebSocket's `ready` message has it in `stream`, WHEP in the `X-ZM-Stream`
+response header, and the RTSP link response in `stream`. The RTSP link
+itself ends in `&stream=secondary`.
+
+- **A monitor without a sub stream serves the main stream.** The request
+  doesn't fail, so check the stream named in the answer if the difference
+  matters. The same happens when the camera's sub stream doesn't open within
+  10 seconds.
+- **The first viewer waits.** ZoneMinder connects to the sub stream when the
+  first viewer arrives, and the picture starts at the camera's next keyframe.
+  Later viewers join at once.
+- **An unwatched sub stream closes.** zm-api disconnects 10 seconds after the
+  last viewer leaves, and ZoneMinder drops the camera session 30 seconds
+  after that.
+- HLS and snapshots always use the main stream.
+
 ## Session control and snapshots
 
 ```

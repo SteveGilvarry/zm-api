@@ -8405,7 +8405,7 @@
           "Live Streaming"
         ],
         "summary": "Mint a signed RTSP link to a monitor's live video",
-        "description": "For players that take one URL and can't send headers: Home Assistant's\nstream component, VLC, NVRs. The link opens this monitor's live video and\nnothing else, and stops working when it expires or its user is logged\nout, disabled, or loses Stream access or the monitor. Needs\n`streaming.rtsp.enabled`.",
+        "description": "For players that take one URL and can't send headers: Home Assistant's\nstream component, VLC, NVRs. The link opens this monitor's live video and\nnothing else, and stops working when it expires or its user is logged\nout, disabled, or loses Stream access or the monitor. Needs\n`streaming.rtsp.enabled`.\n\n`?stream=secondary` makes a link to the camera's sub stream.",
         "operationId": "createLiveRtspLink",
         "parameters": [
           {
@@ -8417,6 +8417,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -8717,7 +8731,7 @@
           "Live Streaming"
         ],
         "summary": "Start a WHEP session: the body is the viewer's SDP offer",
-        "description": "Answers `201 Created` with the SDP answer (this side's candidates\nincluded) and the session's URL in `Location`. `406` when the offer can't\nreceive the camera's codec (an H.265 camera, a browser without H.265).",
+        "description": "Answers `201 Created` with the SDP answer (this side's candidates\nincluded) and the session's URL in `Location`. `406` when the offer can't\nreceive the camera's codec (an H.265 camera, a browser without H.265).\n\n`?stream=secondary` asks for the camera's sub stream. The `X-ZM-Stream`\nresponse header names the stream served, which is `primary` when the\nmonitor has no sub stream.",
         "operationId": "whepOffer",
         "parameters": [
           {
@@ -8729,6 +8743,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -8745,7 +8773,15 @@
         },
         "responses": {
           "201": {
-            "description": "SDP answer; session URL in Location",
+            "description": "SDP answer; session URL in Location, stream served in X-ZM-Stream",
+            "headers": {
+              "X-ZM-Stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`primary` or `secondary`"
+              }
+            },
             "content": {
               "application/sdp": {
                 "schema": {
@@ -8912,7 +8948,7 @@
           "Live Streaming"
         ],
         "summary": "WebSocket handler for WebRTC signaling.",
-        "description": "Upgrades to a WebSocket and exchanges WebRTC signaling over JSON **text\nframes**. OpenAPI cannot type WebSocket message bodies, so the message\nschema is documented here and as the `WebRtcSignalingMessage` component.\n\n## Message envelope\n\nEvery frame is a JSON object discriminated by a lowercase `type` field\n(see the `WebRtcSignalingMessage` schema). Note the field casing:\n`icecandidate` (one word) with camelCase `sdpMid` / `sdpMLineIndex`.\n\n## Typical flow (client-initiated, the common path)\n\n1. **Server → client** `{\"type\":\"offer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`\n   — the server sends its SDP offer immediately on connect.\n2. **Client → server** `{\"type\":\"answer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`.\n3. **Both directions** `{\"type\":\"icecandidate\",\"session_id\":\"<id>\",`\n   `\"candidate\":\"candidate:...\",\"sdpMid\":\"0\",\"sdpMLineIndex\":0}` — trickled\n   as discovered.\n4. **Server → client** `{\"type\":\"ready\",\"session_id\":\"<id>\",\"monitor_id\":N,`\n   `\"has_audio\":false}` once media is flowing. `has_audio` tells the client\n   whether an audio track accompanies the video.\n5. **Errors** arrive as `{\"type\":\"error\",\"message\":\"...\"}`.\n6. **Keepalive**: either side may send `{\"type\":\"ping\"}`; the peer replies\n   `{\"type\":\"pong\"}`.",
+        "description": "Upgrades to a WebSocket and exchanges WebRTC signaling over JSON **text\nframes**. OpenAPI cannot type WebSocket message bodies, so the message\nschema is documented here and as the `WebRtcSignalingMessage` component.\n\n## Message envelope\n\nEvery frame is a JSON object discriminated by a lowercase `type` field\n(see the `WebRtcSignalingMessage` schema). Note the field casing:\n`icecandidate` (one word) with camelCase `sdpMid` / `sdpMLineIndex`.\n\n## Typical flow (client-initiated, the common path)\n\n1. **Server → client** `{\"type\":\"offer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`\n   — the server sends its SDP offer immediately on connect.\n2. **Client → server** `{\"type\":\"answer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`.\n3. **Both directions** `{\"type\":\"icecandidate\",\"session_id\":\"<id>\",`\n   `\"candidate\":\"candidate:...\",\"sdpMid\":\"0\",\"sdpMLineIndex\":0}` — trickled\n   as discovered.\n4. **Server → client** `{\"type\":\"ready\",\"session_id\":\"<id>\",\"monitor_id\":N,`\n   `\"has_audio\":false,\"stream\":\"primary\"}` once media is flowing.\n   `has_audio` tells the client whether an audio track accompanies the\n   video. `stream` is the stream served, which is `primary` when\n   `?stream=secondary` was asked of a monitor with no sub stream.\n5. **Errors** arrive as `{\"type\":\"error\",\"message\":\"...\"}`.\n6. **Keepalive**: either side may send `{\"type\":\"ping\"}`; the peer replies\n   `{\"type\":\"pong\"}`.",
         "operationId": "webrtcSignalingStream",
         "parameters": [
           {
@@ -8924,6 +8960,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -35452,6 +35502,7 @@
         "description": "Signed RTSP links to a monitor's live video, for players that take one\nURL (Home Assistant, VLC, NVRs).",
         "required": [
           "url",
+          "stream",
           "token",
           "expires_at"
         ],
@@ -35460,6 +35511,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix time the link stops working."
+          },
+          "stream": {
+            "$ref": "#/components/schemas/SourceStream",
+            "description": "The stream the link plays now. A link made with `?stream=secondary`\nplays `primary` while the monitor has no sub stream, and moves to\nthe sub stream once the monitor has one."
           },
           "tls_url": {
             "type": [
@@ -36020,6 +36075,14 @@
         "enum": [
           "asc",
           "desc"
+        ]
+      },
+      "SourceStream": {
+        "type": "string",
+        "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+        "enum": [
+          "primary",
+          "secondary"
         ]
       },
       "StartDaemonRequest": {
@@ -40975,6 +41038,10 @@
               },
               "session_id": {
                 "type": "string"
+              },
+              "stream": {
+                "$ref": "#/components/schemas/SourceStream",
+                "description": "The stream the session carries. `primary` after asking for\n`secondary` means the monitor has no sub stream to serve."
               },
               "type": {
                 "type": "string",

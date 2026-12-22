@@ -2,7 +2,7 @@
 //! client) and probed with raw requests for the error paths.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -25,6 +25,8 @@ struct Fake {
     valid: Arc<AtomicBool>,
     packets: broadcast::Sender<VideoPacket>,
     reauth: Duration,
+    /// The stream each `open` asked for.
+    opened: Arc<Mutex<Vec<SourceStream>>>,
 }
 
 fn is_vcl(codec: VideoCodec, nal: &[u8]) -> bool {
@@ -56,6 +58,7 @@ impl Fake {
             valid: Arc::new(AtomicBool::new(true)),
             packets,
             reauth: Duration::from_secs(60),
+            opened: Arc::default(),
         };
         // zmc's stream socket, one NAL per packet, looping the fixture.
         let feed = fake.clone();
@@ -106,10 +109,11 @@ impl Backend for Fake {
         }
     }
 
-    async fn open(&self, monitor_id: u32) -> Result<Media, u16> {
+    async fn open(&self, monitor_id: u32, stream: SourceStream) -> Result<Media, u16> {
         if monitor_id != 1 {
             return Err(404);
         }
+        self.opened.lock().unwrap().push(stream);
         Ok(Media {
             codec: self.codec,
             keyframe: self.keyframe(),
@@ -183,6 +187,28 @@ async fn retina_plays_h264() {
     assert_eq!(dims, (64, 64));
     assert!(keys[0], "starts on the cached keyframe");
     assert!(keys.iter().skip(1).any(|k| *k), "later keyframes arrive");
+}
+
+/// A link's `stream=secondary` reaches the backend, and the track URL
+/// carries it too, so the whole session plays from one `open`.
+#[tokio::test]
+async fn a_secondary_link_opens_the_secondary_stream() {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let opened = fake.opened.clone();
+    let port = start(fake).await;
+    let url = format!("rtsp://127.0.0.1:{port}/live/1?st=good&stream=secondary");
+    let (_, keys) = play(&url, 2).await;
+    assert!(keys[0]);
+    assert_eq!(*opened.lock().unwrap(), [SourceStream::Secondary]);
+}
+
+#[tokio::test]
+async fn a_plain_link_opens_the_primary_stream() {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let opened = fake.opened.clone();
+    let port = start(fake).await;
+    play(&format!("rtsp://127.0.0.1:{port}/live/1?st=good"), 2).await;
+    assert_eq!(*opened.lock().unwrap(), [SourceStream::Primary]);
 }
 
 #[tokio::test]

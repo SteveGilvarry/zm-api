@@ -24,7 +24,7 @@ use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
 use crate::streaming::live::webrtc::{WebRtcLiveConfig, WebRtcLiveManager};
 use crate::streaming::live::{CoordinatorError, LiveStreamConfig};
-use crate::streaming::source::{CachedKeyframe, MonitorSource, VideoCodec};
+use crate::streaming::source::{CachedKeyframe, MonitorSource, SourceStream, VideoCodec};
 
 // ============================================================================
 // DTOs
@@ -104,6 +104,19 @@ pub struct WebRtcStartupView {
 pub struct LiveProtocolStatus {
     pub hls: bool,
     pub webrtc: bool,
+}
+
+/// Which of a monitor's streams a live viewer asks for.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct StreamQuery {
+    /// `secondary` asks for the camera's sub stream, the monitor's Source
+    /// Second Path, which suits a grid tile or a slow link. A monitor
+    /// without one, or whose sub stream doesn't open, serves the primary
+    /// stream instead. The response names the stream served.
+    #[serde(default)]
+    #[param(inline)]
+    pub stream: SourceStream,
 }
 
 /// Query parameters for HLS media playlist (LL-HLS support)
@@ -643,6 +656,10 @@ pub enum WebRtcSignalingMessage {
         /// Whether the session carries an audio track (G.711 pass-through
         /// or AAC transcoded to Opus) alongside the video track
         has_audio: bool,
+        /// The stream the session carries. `primary` after asking for
+        /// `secondary` means the monitor has no sub stream to serve.
+        #[serde(default)]
+        stream: SourceStream,
     },
     /// Error message
     Error {
@@ -674,8 +691,10 @@ pub enum WebRtcSignalingMessage {
 ///    `"candidate":"candidate:...","sdpMid":"0","sdpMLineIndex":0}` — trickled
 ///    as discovered.
 /// 4. **Server → client** `{"type":"ready","session_id":"<id>","monitor_id":N,`
-///    `"has_audio":false}` once media is flowing. `has_audio` tells the client
-///    whether an audio track accompanies the video.
+///    `"has_audio":false,"stream":"primary"}` once media is flowing.
+///    `has_audio` tells the client whether an audio track accompanies the
+///    video. `stream` is the stream served, which is `primary` when
+///    `?stream=secondary` was asked of a monitor with no sub stream.
 /// 5. **Errors** arrive as `{"type":"error","message":"..."}`.
 /// 6. **Keepalive**: either side may send `{"type":"ping"}`; the peer replies
 ///    `{"type":"pong"}`.
@@ -686,7 +705,8 @@ pub enum WebRtcSignalingMessage {
     operation_id = "webrtcSignalingStream",
     tag = "Live Streaming",
     params(
-        ("monitor_id" = u32, Path, description = "Monitor/Camera ID")
+        ("monitor_id" = u32, Path, description = "Monitor/Camera ID"),
+        StreamQuery
     ),
     responses(
         (status = 101, description = "WebSocket upgraded. Frames are JSON `WebRtcSignalingMessage` \
@@ -699,6 +719,7 @@ pub enum WebRtcSignalingMessage {
 pub async fn webrtc_websocket_handler(
     State(state): State<AppState>,
     Path(monitor_id): Path<u32>,
+    Query(StreamQuery { stream }): Query<StreamQuery>,
     claims: Option<axum::Extension<crate::util::claim::UserClaims>>,
     grant: Option<axum::Extension<crate::service::media_grant::MediaGrant>>,
     ws: WebSocketUpgrade,
@@ -766,7 +787,15 @@ pub async fn webrtc_websocket_handler(
         .max_frame_size(MAX_SIGNALING_BYTES);
     Ok(ws.on_upgrade(move |socket| async move {
         let _slot = slot;
-        handle_webrtc_websocket(state, router, monitor_id, viewer, webrtc_config, socket).await
+        handle_webrtc_websocket(
+            state,
+            router,
+            (monitor_id, stream),
+            viewer,
+            webrtc_config,
+            socket,
+        )
+        .await
     }))
 }
 
@@ -806,7 +835,7 @@ struct Viewer {
 async fn handle_webrtc_websocket(
     state: AppState,
     source_router: Arc<crate::streaming::source::SourceRouter>,
-    monitor_id: u32,
+    (monitor_id, want): (u32, SourceStream),
     viewer: Viewer,
     webrtc_config: WebRtcLiveConfig,
     socket: WebSocket,
@@ -826,12 +855,15 @@ async fn handle_webrtc_websocket(
     // Whether the reader was already hot — checked *before* get_source (which
     // may (re)start it), so the offer profile distinguishes a fast warm offer
     // from a cold reader spin-up that `warm_start` (keyframe cache) alone missed.
-    let warm_start = source_router.is_reader_hot(monitor_id).await;
+    let warm_start = source_router
+        .is_reader_hot(monitor_id, source_router.resolve(monitor_id, want))
+        .await;
 
     // Get source to determine codec. This may start/restart the reader, so it is
-    // timed separately — the suspected cold-offer cost.
+    // timed separately — the suspected cold-offer cost. A cold secondary
+    // stream also waits here for the camera to connect.
     let get_source_at = Instant::now();
-    let source = match source_router.get_source(monitor_id).await {
+    let source = match source_router.acquire(monitor_id, want).await {
         Ok(s) => s,
         Err(e) => {
             error!("Failed to get source for monitor {}: {}", monitor_id, e);
@@ -1042,6 +1074,7 @@ async fn handle_webrtc_websocket(
                                                         session_id: session_id.clone(),
                                                         monitor_id,
                                                         has_audio: audio_kind.is_some(),
+                                                        stream: source.stream(),
                                                     };
                                                     if let Ok(json) = serde_json::to_string(&ready_msg) {
                                                         let _ = ws_sender.send(Message::Text(json.into())).await;
@@ -1117,6 +1150,7 @@ async fn handle_webrtc_websocket(
                                     session_id: session_id.clone(),
                                     monitor_id,
                                     has_audio: audio_kind.is_some(),
+                                    stream: source.stream(),
                                 };
                                 if let Ok(json) = serde_json::to_string(&ready_msg) {
                                     let _ = ws_sender.send(Message::Text(json.into())).await;
@@ -1922,6 +1956,29 @@ mod tests {
     #[test]
     fn default_true_is_true() {
         assert!(default_true());
+    }
+
+    #[test]
+    fn the_stream_query_defaults_to_primary_and_refuses_unknown_names() {
+        let uri = |q: &str| format!("/ws{q}").parse::<axum::http::Uri>().unwrap();
+        let parse = |q: &str| Query::<StreamQuery>::try_from_uri(&uri(q)).map(|q| q.0.stream);
+        assert_eq!(parse("").unwrap(), SourceStream::Primary);
+        assert_eq!(parse("?token=x").unwrap(), SourceStream::Primary);
+        assert_eq!(parse("?stream=secondary").unwrap(), SourceStream::Secondary);
+        assert!(parse("?stream=tertiary").is_err());
+    }
+
+    #[test]
+    fn the_ready_message_names_the_stream() {
+        let ready = WebRtcSignalingMessage::Ready {
+            session_id: "s".into(),
+            monitor_id: 3,
+            has_audio: false,
+            stream: SourceStream::Secondary,
+        };
+        let json = serde_json::to_value(&ready).unwrap();
+        assert_eq!(json["type"], "ready");
+        assert_eq!(json["stream"], "secondary");
     }
 
     #[test]

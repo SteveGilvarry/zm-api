@@ -77,6 +77,12 @@ ffmpeg -hide_banner -loglevel error \
   -f lavfi -i "sine=frequency=440:sample_rate=16000" -t 20 \
   -c:v libx265 -preset ultrafast -pix_fmt yuv420p -x265-params "keyint=20:bframes=0:log-level=error" \
   -tag:v hvc1 -b:v 300k -c:a aac -b:a 32k -y clip265.mp4
+# The camera's low-resolution sub stream, for a monitor's Source Second Path
+# (#228). Its size is how passive.sh tells it from the main stream.
+ffmpeg -hide_banner -loglevel error \
+  -f lavfi -i "testsrc2=size=320x180:rate=10" -t 20 \
+  -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 20 -bf 0 -b:v 100k \
+  -an -y clipsub.mp4
 cat >mediamtx.yml <<YAML
 logLevel: warn
 rtmp: no
@@ -89,6 +95,9 @@ paths:
     runOnInitRestart: yes
   cam265:
     runOnInit: ffmpeg -hide_banner -loglevel error -re -stream_loop -1 -i /opt/e2e-camera/clip265.mp4 -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/cam265
+    runOnInitRestart: yes
+  camsub:
+    runOnInit: ffmpeg -hide_banner -loglevel error -re -stream_loop -1 -i /opt/e2e-camera/clipsub.mp4 -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/camsub
     runOnInitRestart: yes
 YAML
 cat >/etc/systemd/system/e2e-camera.service <<UNIT
@@ -106,6 +115,8 @@ check "camera is streaming" wait_until 30 \
   ffprobe -loglevel error -rtsp_transport tcp rtsp://127.0.0.1:8554/cam
 check "H.265 camera is streaming" wait_until 30 \
   ffprobe -loglevel error -rtsp_transport tcp rtsp://127.0.0.1:8554/cam265
+check "camera's sub stream is streaming" wait_until 30 \
+  ffprobe -loglevel error -rtsp_transport tcp rtsp://127.0.0.1:8554/camsub
 
 section "Monitor"
 # Continuous recording with video passthrough: every section is an event, so

@@ -15,7 +15,7 @@ Perl, PHP, and CGI surface as one native service.
 <div class="zm-cta">
 <a class="primary" href="getting-started/install.html">Install</a>
 <a href="reference/api.html">API reference</a>
-<a href="https://github.com/SteveGilvarry/zm-api">GitHub</a>
+<a href="https://github.com/ZoneMinder/zm-api">GitHub</a>
 </div>
 
 </div>
@@ -72,9 +72,9 @@ command.
 ## Where to start
 
 If you have a running ZoneMinder and want zm-api alongside it, go to
-[Install](getting-started/install.html) and then
-[Upgrading an existing ZoneMinder](getting-started/upgrading.html) — the
-database migration step is easy to miss and fails quietly.
+[Install](getting-started/install.html). You need ZoneMinder 1.39.57 or newer;
+on an older one, start with
+[Upgrading an existing ZoneMinder](getting-started/upgrading.html).
 
 If you are building a client against it, start with
 [Authentication](guide/authentication.html) and

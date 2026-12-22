@@ -27,6 +27,7 @@ use tracing::{error, info, warn};
 use crate::error::AppError;
 use crate::server::state::AppState;
 use crate::service::media_grant::{self, RouteResource};
+use crate::streaming::source::SourceStream;
 pub use session::{Backend, Grant, Media};
 
 /// How long a new RTSPS connection has to finish its TLS handshake.
@@ -62,13 +63,14 @@ impl Backend for ZmBackend {
             .map_err(|e| status(&e))
     }
 
-    async fn open(&self, monitor_id: u32) -> Result<Media, u16> {
+    async fn open(&self, monitor_id: u32, stream: SourceStream) -> Result<Media, u16> {
         let router = self.state.source_router.as_ref().ok_or(503u16)?;
         if !router.is_available(monitor_id) {
             return Err(404);
         }
-        router.ensure_warm(monitor_id).await;
-        let source = router.get_source(monitor_id).await.map_err(|e| {
+        // Starts the reader. A link for the secondary stream plays the
+        // primary when the monitor has no sub stream to serve.
+        let source = router.acquire(monitor_id, stream).await.map_err(|e| {
             warn!("rtsp: monitor {monitor_id}: {e}");
             503u16
         })?;
@@ -271,19 +273,21 @@ async fn accept_loop(
     }
 }
 
-/// The links for `monitor_id` with signed link `token`: plain RTSP, and
-/// RTSPS when configured. `host` is the configured public host, or else the
-/// host the request came to.
+/// The links for `monitor_id`'s `stream` with signed link `token`: plain
+/// RTSP, and RTSPS when configured. `host` is the configured public host, or
+/// else the host the request came to.
 pub fn link_urls(
     cfg: &crate::configure::streaming::RtspConfig,
     host: &str,
     monitor_id: u32,
     token: &str,
+    stream: SourceStream,
 ) -> (String, Option<String>) {
     let path = format!(
-        "/live/{monitor_id}?{}={}",
+        "/live/{monitor_id}?{}={}{}",
         message::TOKEN_PARAM,
-        urlencoding::encode(token)
+        urlencoding::encode(token),
+        message::stream_query(stream)
     );
     let host = cfg.public_host.as_deref().unwrap_or(host);
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -339,20 +343,20 @@ mod tests {
     #[test]
     fn links_use_the_public_host_or_the_request_host() {
         let mut cfg = RtspConfig::default();
-        let (url, tls) = link_urls(&cfg, "zm.lan", 3, "1.m.3.a+b");
+        let (url, tls) = link_urls(&cfg, "zm.lan", 3, "1.m.3.a+b", SourceStream::Primary);
         assert_eq!(url, "rtsp://zm.lan:8554/live/3?st=1.m.3.a%2Bb");
         assert_eq!(tls, None);
         cfg.public_host = Some("cams.example.com".into());
         cfg.tls_port = Some(8322);
-        let (url, tls) = link_urls(&cfg, "ignored", 3, "t");
+        let (url, tls) = link_urls(&cfg, "ignored", 3, "t", SourceStream::Primary);
         assert_eq!(url, "rtsp://cams.example.com:8554/live/3?st=t");
         assert_eq!(
             tls.as_deref(),
             Some("rtsps://cams.example.com:8322/live/3?st=t")
         );
         cfg.public_host = None;
-        let (url, _) = link_urls(&cfg, "fe80::1", 3, "t");
-        assert_eq!(url, "rtsp://[fe80::1]:8554/live/3?st=t");
+        let (url, _) = link_urls(&cfg, "fe80::1", 3, "t", SourceStream::Secondary);
+        assert_eq!(url, "rtsp://[fe80::1]:8554/live/3?st=t&stream=secondary");
     }
 
     #[test]

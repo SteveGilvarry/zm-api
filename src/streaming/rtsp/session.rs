@@ -21,6 +21,7 @@ use super::rtp::{interleave, rtp_timestamp, Packetizer};
 use super::sdp;
 use crate::streaming::live::webrtc::AccessUnitAssembler;
 use crate::streaming::source::media::{VideoCodec, VideoPacket};
+use crate::streaming::source::SourceStream;
 
 /// A checked signed link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,13 @@ pub trait Backend: Clone + Send + Sync + 'static {
         monitor_id: u32,
     ) -> impl Future<Output = Result<Grant, u16>> + Send;
 
-    fn open(&self, monitor_id: u32) -> impl Future<Output = Result<Media, u16>> + Send;
+    /// Open the monitor's video. `stream` is the stream the link asked
+    /// for, and the backend may serve the primary when there is no other.
+    fn open(
+        &self,
+        monitor_id: u32,
+        stream: SourceStream,
+    ) -> impl Future<Output = Result<Media, u16>> + Send;
 
     /// How often a playing stream's link is checked again.
     fn reauth_interval(&self) -> Duration {
@@ -248,19 +255,19 @@ impl<B: Backend> Conn<B> {
         }
     }
 
-    async fn ensure_media(&mut self, monitor_id: u32) -> Result<(), u16> {
+    async fn ensure_media(&mut self, target: &Target) -> Result<(), u16> {
         if self.media.is_none() {
-            self.media = Some(self.backend.open(monitor_id).await?);
+            self.media = Some(self.backend.open(target.monitor_id, target.stream).await?);
         }
         Ok(())
     }
 
     async fn describe(&mut self, req: &Request) -> Result<Response, u16> {
         let target = self.authorize(req).await?;
-        self.ensure_media(target.monitor_id).await?;
+        self.ensure_media(&target).await?;
         let bound = self.bound.as_ref().expect("authorized");
         let media = self.media.as_ref().expect("opened");
-        let track = track_url(&bound.origin, bound.monitor_id, &bound.token);
+        let track = track_url(&bound.origin, bound.monitor_id, &bound.token, target.stream);
         let body = sdp::describe(bound.monitor_id, media.codec, &media.keyframe, &track);
         Ok(Response::new(200)
             .header("Content-Base", req.url.clone())
@@ -274,7 +281,7 @@ impl<B: Backend> Conn<B> {
         let target = self.authorize(req).await?;
         let transport = req.header("Transport").ok_or(461u16)?;
         let channel = tcp_channel(transport).ok_or(461u16)?;
-        self.ensure_media(target.monitor_id).await?;
+        self.ensure_media(&target).await?;
         let setup = Setup {
             channel,
             ssrc: rand::random(),
@@ -306,7 +313,7 @@ impl<B: Backend> Conn<B> {
         }
         let bound = self.bound.as_ref().expect("authorized");
         let setup = self.setup.as_ref().expect("set up");
-        let track = track_url(&bound.origin, bound.monitor_id, &bound.token);
+        let track = track_url(&bound.origin, bound.monitor_id, &bound.token, target.stream);
         let base_rtp: u32 = rand::random();
         let rtp_info = format!("url={track};seq={};rtptime={base_rtp}", setup.first_seq);
         if self.playing.is_none() {

@@ -5,8 +5,10 @@
 //! in takeover mode the supervisor can't list monitors, so capture stops.
 //! When the schema is behind, zm-api refuses to serve, doesn't take over
 //! the daemons and doesn't migrate ZoneMinder's tables by itself. The
-//! operator upgrades with `zm-api-db up` (or `bridge` for a database not yet
-//! on the migration system).
+//! operator upgrades ZoneMinder, whose own update brings the database along,
+//! or runs `zm-api-db up` on a database already on the migration system.
+//! `zm-api-db bridge` upgrades the database alone, for one that no older
+//! ZoneMinder still uses.
 
 use sea_orm::{DatabaseConnection, DbErr};
 use sea_orm_migration::MigratorTrait;
@@ -38,13 +40,15 @@ impl SchemaState {
         };
         let at = at.as_deref().unwrap_or("an unknown version");
         let how = if pending.is_empty() {
-            "run `zm-api-db bridge` to bring it onto the migration system"
+            "upgrade ZoneMinder itself to that version or newer, which upgrades the database too. \
+             `zm-api-db bridge` upgrades only the database, and an older ZoneMinder stops working \
+             properly on it"
         } else {
             "run `zm-api-db up` to upgrade it"
         };
         Some(format!(
             "the ZoneMinder database is at {at}, older than the {CUTOVER_ZM_VERSION} this zm-api \
-             needs; {how}, then restart zm-api"
+             needs. To fix it, {how}. Then restart zm-api"
         ))
     }
 }
@@ -133,7 +137,9 @@ mod tests {
             at: None,
             pending: vec![],
         };
-        assert!(bridge.explain().unwrap().contains("zm-api-db bridge"));
+        let m = bridge.explain().unwrap();
+        assert!(m.contains("upgrade ZoneMinder itself"), "{m}");
+        assert!(m.contains("zm-api-db bridge"), "{m}");
         assert_eq!(SchemaState::Current.explain(), None);
     }
 }
