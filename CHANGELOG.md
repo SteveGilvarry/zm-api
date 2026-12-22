@@ -10,6 +10,19 @@ recognisable path forward.
 
 ### Added
 
+- **Live view of the camera's sub stream.** `?stream=secondary` on
+  `GET /api/v3/live/{monitor_id}/webrtc/ws`,
+  `POST /api/v3/live/{monitor_id}/webrtc/whep` and
+  `POST /api/v3/live/{monitor_id}/rtsp/link` plays the monitor's Source
+  Second Path, as the camera encoded it. A grid of tiles no longer has to
+  pull every camera's main stream (#228). Each answer names the stream
+  served: `stream` in the WebSocket's `ready` message and in the RTSP link
+  response, and the `X-ZM-Stream` header on WHEP. A monitor with no sub
+  stream serves `primary` instead of failing. Needs ZoneMinder 1.39.60 or
+  later, where zmc relays the second stream on
+  `stream_{id}_secondary.sock`. HLS and snapshots stay on the main stream.
+  `GET /api/v3/live/sources` now has a `stream` on each source.
+
 - **Live detection boxes.** `GET /api/v3/monitors/{monitor_id}/detections` is
   a server-sent event stream of the boxes a zm-next worker finds, for drawing
   over live video. Coordinates are fractions of the analysed frame (0 to 1),

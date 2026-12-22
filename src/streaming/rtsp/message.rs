@@ -9,6 +9,8 @@ use std::io;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use url::Url;
 
+use crate::streaming::source::SourceStream;
+
 /// Most bytes a request line plus headers may take.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// Most bytes of a request body (`GET_PARAMETER` keep-alives carry a few).
@@ -200,15 +202,18 @@ fn reason(status: u16) -> &'static str {
 
 /// The query parameter that carries the signed link.
 pub const TOKEN_PARAM: &str = "st";
+/// The query parameter that picks a monitor's stream.
+pub const STREAM_PARAM: &str = "stream";
 
 /// What a request URL names: `rtsp://host[:port]/live/{monitor_id}` for the
-/// session, with `/track0` for the video stream, and the signed link in
-/// `?st=`.
+/// session, with `/track0` for the video stream, the signed link in `?st=`,
+/// and `&stream=secondary` for the monitor's sub stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub monitor_id: u32,
     pub track: bool,
     pub token: Option<String>,
+    pub stream: SourceStream,
     /// `scheme://host[:port]`, to build the stream's control URL.
     pub origin: String,
 }
@@ -240,6 +245,10 @@ pub fn parse_target(raw: &str) -> Option<Target> {
         .find(|(k, _)| k == TOKEN_PARAM)
         .map(|(_, v)| v.into_owned())
         .filter(|v| !v.is_empty());
+    let stream = match url.query_pairs().find(|(k, _)| k == STREAM_PARAM) {
+        Some((_, v)) => v.parse().ok()?,
+        None => SourceStream::Primary,
+    };
     let origin = match url.port() {
         Some(p) => format!("{}://{}:{p}", url.scheme(), url.host_str()?),
         None => format!("{}://{}", url.scheme(), url.host_str()?),
@@ -248,17 +257,28 @@ pub fn parse_target(raw: &str) -> Option<Target> {
         monitor_id,
         track,
         token,
+        stream,
         origin,
     })
 }
 
 /// The control URL of a monitor's video stream, carrying the signed link so
 /// clients that resolve it on their own still send it.
-pub fn track_url(origin: &str, monitor_id: u32, token: &str) -> String {
+pub fn track_url(origin: &str, monitor_id: u32, token: &str, stream: SourceStream) -> String {
     format!(
-        "{origin}/live/{monitor_id}/track0?{TOKEN_PARAM}={}",
-        urlencoding::encode(token)
+        "{origin}/live/{monitor_id}/track0?{TOKEN_PARAM}={}{}",
+        urlencoding::encode(token),
+        stream_query(stream)
     )
+}
+
+/// The query suffix that names `stream` in a link. Empty for the primary
+/// stream, so those links keep their shape.
+pub fn stream_query(stream: SourceStream) -> String {
+    match stream {
+        SourceStream::Primary => String::new(),
+        SourceStream::Secondary => format!("&{STREAM_PARAM}={}", stream.as_str()),
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +350,10 @@ mod tests {
         assert!(!t.track);
         assert_eq!(t.token.as_deref(), Some("a+b"));
         assert_eq!(t.origin, "rtsp://cam.local:8554");
+        assert_eq!(t.stream, SourceStream::Primary);
+        let t = parse_target("rtsp://h/live/12/track0?st=a&stream=secondary").unwrap();
+        assert_eq!(t.stream, SourceStream::Secondary);
+        assert_eq!(t.token.as_deref(), Some("a"));
         let t = parse_target("rtsps://10.0.0.1/live/3/track0/").unwrap();
         assert!(t.track);
         assert_eq!(t.token, None);
@@ -338,6 +362,7 @@ mod tests {
             "http://h/live/1",
             "rtsp://h/live/x",
             "rtsp://h/live/1/track1",
+            "rtsp://h/live/1?stream=tertiary",
             "rtsp://h/live/1/track0/x",
             "rtsp://h/other/1",
             "rtsp://h/live/99999999999",
@@ -346,8 +371,12 @@ mod tests {
             assert!(parse_target(bad).is_none(), "{bad}");
         }
         assert_eq!(
-            track_url("rtsp://h:1", 4, "a+b"),
+            track_url("rtsp://h:1", 4, "a+b", SourceStream::Primary),
             "rtsp://h:1/live/4/track0?st=a%2Bb"
+        );
+        assert_eq!(
+            track_url("rtsp://h:1", 4, "a+b", SourceStream::Secondary),
+            "rtsp://h:1/live/4/track0?st=a%2Bb&stream=secondary"
         );
     }
 }

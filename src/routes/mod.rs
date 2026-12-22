@@ -270,7 +270,10 @@ fn build_cors_layer(config: &crate::configure::AppConfig) -> CorsLayer {
         ])
         // WHEP answers carry the session URL in `Location`; a browser client
         // can only read it when it's exposed.
-        .expose_headers([axum::http::header::LOCATION])
+        .expose_headers([
+            axum::http::header::LOCATION,
+            crate::handlers::whep::STREAM_HEADER,
+        ])
         .allow_credentials(true)
 }
 

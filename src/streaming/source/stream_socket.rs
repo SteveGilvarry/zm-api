@@ -110,10 +110,63 @@ fn classify_connect_error(e: std::io::Error, path: &Path) -> SourceError {
     }
 }
 
-/// The documented-convention socket path for a monitor:
-/// `{socks_path}/stream_{monitor_id}.sock`.
-pub fn stream_socket_path(config: &ZoneMinderConfig, monitor_id: u32) -> PathBuf {
-    Path::new(&config.socks_path).join(format!("stream_{monitor_id}.sock"))
+/// Which of a monitor's stream sockets to read. zmc serves the monitor's
+/// `Path` on the primary socket, and relays its `SecondPath` (usually the
+/// camera's low-resolution sub stream) on the secondary one. The secondary
+/// socket exists only while the monitor has a `SecondPath`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceStream {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+impl SourceStream {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Secondary => "secondary",
+        }
+    }
+}
+
+impl std::str::FromStr for SourceStream {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s {
+            "primary" => Ok(Self::Primary),
+            "secondary" => Ok(Self::Secondary),
+            _ => Err(()),
+        }
+    }
+}
+
+/// The documented-convention socket path for a monitor's stream:
+/// `{socks_path}/stream_{monitor_id}.sock`, or
+/// `stream_{monitor_id}_secondary.sock` for the secondary stream.
+pub fn stream_socket_path(
+    config: &ZoneMinderConfig,
+    monitor_id: u32,
+    stream: SourceStream,
+) -> PathBuf {
+    let name = match stream {
+        SourceStream::Primary => format!("stream_{monitor_id}.sock"),
+        SourceStream::Secondary => format!("stream_{monitor_id}_secondary.sock"),
+    };
+    Path::new(&config.socks_path).join(name)
 }
 
 /// Per-stream parameter state, reset by a HELLO for that stream.
@@ -164,8 +217,13 @@ pub struct StreamSocketReader {
 }
 
 impl StreamSocketReader {
+    /// A reader for the monitor's primary stream.
     pub fn new(monitor_id: u32, config: ZoneMinderConfig) -> Self {
-        let path = stream_socket_path(&config, monitor_id);
+        Self::for_stream(monitor_id, SourceStream::Primary, config)
+    }
+
+    pub fn for_stream(monitor_id: u32, stream: SourceStream, config: ZoneMinderConfig) -> Self {
+        let path = stream_socket_path(&config, monitor_id, stream);
         Self {
             monitor_id,
             path,
@@ -724,8 +782,24 @@ mod tests {
             ..ZoneMinderConfig::default()
         };
         assert_eq!(
-            stream_socket_path(&config, 7),
+            stream_socket_path(&config, 7, SourceStream::Primary),
             PathBuf::from("/run/zm/stream_7.sock")
+        );
+        assert_eq!(
+            stream_socket_path(&config, 7, SourceStream::Secondary),
+            PathBuf::from("/run/zm/stream_7_secondary.sock")
+        );
+    }
+
+    #[test]
+    fn stream_names_parse_and_default_to_primary() {
+        assert_eq!("secondary".parse(), Ok(SourceStream::Secondary));
+        assert_eq!("primary".parse(), Ok(SourceStream::Primary));
+        assert!("tertiary".parse::<SourceStream>().is_err());
+        assert_eq!(SourceStream::default(), SourceStream::Primary);
+        assert_eq!(
+            serde_json::to_string(&SourceStream::Secondary).unwrap(),
+            "\"secondary\""
         );
     }
 

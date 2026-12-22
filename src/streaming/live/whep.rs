@@ -21,7 +21,7 @@ use super::webrtc::{
     audio_plan, MediaPump, SessionHandshake, WebRtcLiveConfig, WebRtcLiveError, WebRtcLiveManager,
 };
 use crate::server::state::AppState;
-use crate::streaming::source::{CachedKeyframe, MonitorSource, VideoCodec};
+use crate::streaming::source::{CachedKeyframe, MonitorSource, SourceStream, VideoCodec};
 use crate::util::authz::Feature;
 
 /// How often a playing session's user is checked again.
@@ -75,14 +75,16 @@ impl WhepSessions {
     }
 
     /// Answer `offer_sdp` for `monitor_id` on behalf of `uid`: returns the
-    /// session id and the SDP answer, and starts streaming once the viewer
-    /// connects.
+    /// session id, the SDP answer and the stream served, and starts
+    /// streaming once the viewer connects. `want` is the stream the viewer
+    /// asked for; a monitor with no sub stream serves the primary.
     pub async fn start(
         state: &AppState,
         monitor_id: u32,
         uid: u32,
         offer_sdp: String,
-    ) -> Result<(String, String), WhepError> {
+        want: SourceStream,
+    ) -> Result<(String, String, SourceStream), WhepError> {
         crate::streaming::live::webrtc::check_remote_sdp(&offer_sdp)
             .map_err(WhepError::BadOffer)?;
         let router = state
@@ -99,9 +101,10 @@ impl WhepSessions {
             )));
         }
         let source = router
-            .get_source(monitor_id)
+            .acquire(monitor_id, want)
             .await
             .map_err(|e| WhepError::Unavailable(e.to_string()))?;
+        let stream = source.stream();
         let cached = source.cached_keyframe();
         let (codec, profile) = match &cached {
             Some(ck) => (ck.codec, Some(ck.profile_level_id.clone())),
@@ -160,7 +163,7 @@ impl WhepSessions {
             uid,
             stop,
         ));
-        Ok((session_id, answer))
+        Ok((session_id, answer, stream))
     }
 
     fn owned(

@@ -18,6 +18,7 @@ use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde_json::json;
 use zm_api::dto::response::{MediaLinkResponse, RtspLinkResponse};
 use zm_api::entity::sea_orm_active_enums::{Events, Monitors, Stream};
+use zm_api::streaming::source::SourceStream;
 use zm_api::util::authz::UserPermissions;
 use zm_api::util::media_url::{sign, sign_until, MediaResource};
 
@@ -303,6 +304,34 @@ async fn an_rtsp_link_is_a_signed_link_to_the_monitor() {
     let grant = zm_api::util::media_url::verify(&link.token).unwrap();
     assert_eq!(grant.resource, MediaResource::Monitor(monitor_id));
     assert_eq!(grant.uid, UID);
+    assert_eq!(link.stream, SourceStream::Primary);
+
+    // A link to the sub stream says so in its URL. This monitor has no
+    // secondary socket, so the link plays the primary for now.
+    let resp = app
+        .post_json(
+            &format!("/api/v3/live/{monitor_id}/rtsp/link?stream=secondary"),
+            &viewer_token(UID),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK, "{}", resp.text());
+    let link: RtspLinkResponse = resp.json();
+    let st = urlencoding::encode(&link.token).into_owned();
+    assert_eq!(
+        link.url,
+        format!("rtsp://cams.example.com:8554/live/{monitor_id}?st={st}&stream=secondary")
+    );
+    assert_eq!(link.stream, SourceStream::Primary);
+
+    let resp = app
+        .post_json(
+            &format!("/api/v3/live/{monitor_id}/rtsp/link?stream=tertiary"),
+            &viewer_token(UID),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

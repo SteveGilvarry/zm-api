@@ -24,6 +24,10 @@ pub struct RtspLinkResponse {
     pub url: String,
     /// RTSP over TLS, when the server has an RTSPS port.
     pub tls_url: Option<String>,
+    /// The stream the link plays now. A link made with `?stream=secondary`
+    /// plays `primary` while the monitor has no sub stream, and moves to
+    /// the sub stream once the monitor has one.
+    pub stream: crate::streaming::source::SourceStream,
     /// The signature alone (`st`).
     pub token: String,
     /// Unix time the link stops working.
