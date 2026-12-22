@@ -7,7 +7,7 @@
 *Rebuilding ZoneMinder's aging Perl/PHP API surface as a single, well-tested Rust service —
 with live streaming, fine-grained access control, and OpenAPI docs baked in.*
 
-[![Tests](https://github.com/SteveGilvarry/zm-api/actions/workflows/test.yml/badge.svg)](https://github.com/SteveGilvarry/zm-api/actions/workflows/test.yml)
+[![Tests](https://github.com/ZoneMinder/zm-api/actions/workflows/test.yml/badge.svg)](https://github.com/ZoneMinder/zm-api/actions/workflows/test.yml)
 ![Coverage](https://img.shields.io/badge/coverage-62%25-green)
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)
 ![Axum](https://img.shields.io/badge/Axum-0.8-blue)
@@ -40,9 +40,9 @@ ask for a target to be added.
 `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm`. Only a fresh, empty database
 should use `zm-api-db up`. See `man 8 zm-api-db`.
 
-📖 **[Full documentation](https://stevegilvarry.github.io/zm-api/)** — install, configuration,
+📖 **[Full documentation](https://zoneminder.com/zm-api/)** — install, configuration,
 deployment architecture, and a browsable
-**[API reference](https://stevegilvarry.github.io/zm-api/api/)** generated from the OpenAPI spec.
+**[API reference](https://zoneminder.com/zm-api/api/)** generated from the OpenAPI spec.
 
 Want to build from source or run a local dev setup instead? See **[Quick Start](#-quick-start)**.
 Packaging internals and the release process: **[`docs/deployment.md`](docs/deployment.md)**.
@@ -317,7 +317,7 @@ For development or platforms without a prebuilt package.
 
 ```bash
 # 1. Clone
-git clone https://github.com/SteveGilvarry/zm-api.git
+git clone https://github.com/ZoneMinder/zm-api.git
 cd zm-api
 
 # 2. Spin up a local test database (Docker)

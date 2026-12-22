@@ -95,5 +95,5 @@ Next steps:
        sudo zm-api-takeover            # and --revert to go back
 
 See man 8 zm-api, man 8 zm-api-takeover, man 5 zm-api.env, and
-https://stevegilvarry.github.io/zm-api/
+https://zoneminder.com/zm-api/
 EOF

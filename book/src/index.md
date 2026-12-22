@@ -15,7 +15,7 @@ Perl, PHP, and CGI surface as one native service.
 <div class="zm-cta">
 <a class="primary" href="getting-started/install.html">Install</a>
 <a href="reference/api.html">API reference</a>
-<a href="https://github.com/SteveGilvarry/zm-api">GitHub</a>
+<a href="https://github.com/ZoneMinder/zm-api">GitHub</a>
 </div>
 
 </div>

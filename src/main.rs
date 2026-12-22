@@ -34,7 +34,7 @@ Key variables:
   APP_DAEMON__ENABLED          false = passive (REST only), true = supervise ZM daemons
   RUST_LOG                     log filter                    (e.g. info, zm_api=debug)
 
-Docs: https://github.com/SteveGilvarry/zm-api
+Docs: https://github.com/ZoneMinder/zm-api
 ";
 
 /// Handle `--help`/`--version` before anything else initialises. Returns true

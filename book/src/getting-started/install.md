@@ -14,7 +14,7 @@ sudo dnf install zm-api-*.rpm    # Fedora / RHEL / Rocky / Alma
 sudo zypper install zm-api-*.rpm # openSUSE
 ```
 
-Arch users build from [`packaging/arch/PKGBUILD`](https://github.com/SteveGilvarry/zm-api/blob/master/packaging/arch/PKGBUILD)
+Arch users build from [`packaging/arch/PKGBUILD`](https://github.com/ZoneMinder/zm-api/blob/master/packaging/arch/PKGBUILD)
 with `makepkg`.
 
 Installing does three things beyond copying files: it works out which account
@@ -89,7 +89,7 @@ sudo apt install pkg-config libssl-dev \
 Then:
 
 ```bash
-git clone https://github.com/SteveGilvarry/zm-api.git
+git clone https://github.com/ZoneMinder/zm-api.git
 cd zm-api
 cargo build --release --bins
 sudo ./packaging/install.sh

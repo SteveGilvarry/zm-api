@@ -3,8 +3,8 @@
 This document covers **packaging internals and the release process**.
 
 For installing, configuring, and deploying zm-api, see the documentation site:
-<https://stevegilvarry.github.io/zm-api/> — in particular
-[Architecture](https://stevegilvarry.github.io/zm-api/guide/architecture.html)
+<https://zoneminder.com/zm-api/> — in particular
+[Architecture](https://zoneminder.com/zm-api/guide/architecture.html)
 for how ZoneMinder, zm-api, and a dashboard fit together.
 
 ## Environments

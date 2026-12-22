@@ -14,7 +14,7 @@ autotests = false
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
 description = "A modern REST API for ZoneMinder"
-repository = "https://github.com/SteveGilvarry/zm-api"
+repository = "https://github.com/ZoneMinder/zm-api"
 # The crate ships two binaries (the server `zm-api` and the `fixture-doctor`
 # maintenance tool), so plain `cargo run` is ambiguous without this — keep it
 # defaulting to the server.
