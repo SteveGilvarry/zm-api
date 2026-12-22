@@ -6,7 +6,7 @@
   E2E_WEBRTC_OK / E2E_WEBRTC_FAIL line.
 
   Query: api=http://host:port  token=<access token>  mid=<monitor id>
-         [mode=whep]
+         [mode=whep]  [stream=secondary]  [width=<expected picture width>]
   Protocol (default): the server sends {type:"offer"} on connect; we answer,
   exchange {type:"icecandidate"} (sdpMid / sdpMLineIndex camelCase), and wait
   for decoded frames. Mirrors zm-web's webrtcManager.ts.
@@ -24,6 +24,7 @@
   const api = q.get('api'), token = q.get('token'), mid = q.get('mid');
   const deadlineMs = Number(q.get('deadline_ms') || 25000);
   const needFrames = Number(q.get('frames') || 5);
+  const stream = q.get('stream'), wantWidth = Number(q.get('width') || 0);
   const log = (m) => console.log(`E2E ${m}`);
   const video = document.getElementById('v');
   let pc = null, remoteReady = false, pending = [], finished = false;
@@ -57,13 +58,15 @@
           pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && done();
           setTimeout(done, 3000);
         });
-        const r = await fetch(`${api}/api/v3/live/${mid}/webrtc/whep`, {
+        const r = await fetch(`${api}/api/v3/live/${mid}/webrtc/whep${stream ? `?stream=${stream}` : ''}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${token}` },
           body: pc.localDescription.sdp,
         });
         if (r.status !== 201) { finish(false, `whep POST ${r.status}: ${await r.text()}`); return; }
-        log(`whep session ${r.headers.get('Location')}`);
+        const served = r.headers.get('X-ZM-Stream');
+        log(`whep session ${r.headers.get('Location')} stream=${served}`);
+        if (stream && served !== stream) { finish(false, `asked for ${stream}, served ${served}`); return; }
         last.ready = true;
         await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
       } catch (err) {
@@ -71,7 +74,7 @@
       }
     })();
   } else {
-  const wsUrl = api.replace(/^http/, 'ws') + `/api/v3/live/${mid}/webrtc/ws?token=${encodeURIComponent(token)}`;
+  const wsUrl = api.replace(/^http/, 'ws') + `/api/v3/live/${mid}/webrtc/ws?token=${encodeURIComponent(token)}${stream ? `&stream=${stream}` : ''}`;
   const ws = new WebSocket(wsUrl);
   ws.onerror = () => finish(false, 'websocket error');
   ws.onclose = (e) => { if (!finished) finish(false, `websocket closed code=${e.code}`); };
@@ -115,7 +118,11 @@
         if (remoteReady && pc) { try { await pc.addIceCandidate(c); } catch {} } else { pending.push(c); }
         break;
       }
-      case 'ready': last.ready = true; log(`ready has_audio=${msg.has_audio}`); break;
+      case 'ready':
+        last.ready = true;
+        log(`ready has_audio=${msg.has_audio} stream=${msg.stream}`);
+        if (stream && msg.stream !== stream) finish(false, `asked for ${stream}, served ${msg.stream}`);
+        break;
       case 'error': finish(false, `server error: ${msg.message}`); break;
       default: break;
     }
@@ -136,7 +143,12 @@
           }
         });
       } catch {}
-      if (last.framesDecoded >= needFrames) { clearInterval(poll); finish(true, `decoded ${last.framesDecoded} frames in ${Math.round(performance.now() - started)} ms`); return; }
+      if (last.framesDecoded >= needFrames && video.videoWidth) {
+        clearInterval(poll);
+        if (wantWidth && video.videoWidth !== wantWidth) { finish(false, `picture is ${video.videoWidth} wide, not ${wantWidth}`); return; }
+        finish(true, `decoded ${last.framesDecoded} frames in ${Math.round(performance.now() - started)} ms at ${video.videoWidth}x${video.videoHeight}`);
+        return;
+      }
     }
     if (performance.now() - started > deadlineMs) { clearInterval(poll); finish(false, `no ${needFrames} decoded frames within ${deadlineMs} ms`); }
   }, 500);

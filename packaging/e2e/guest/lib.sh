@@ -260,6 +260,54 @@ use_camera() {
   monitor_state stop && wait_until 30 no_zmc \
     && monitor_state start && wait_until 30 zmc_pid && wait_until 60 capturing
 }
+# Give the monitor a Source Second Path. zmc then listens on a second stream
+# socket, which it relays the camera's sub stream on (ZoneMinder 1.39.60).
+second_socket() { echo "$(socks_dir)/stream_$(monitor_id)_secondary.sock"; }
+no_second_socket() { [[ ! -S "$(second_socket)" ]]; }
+restart_capture() {
+  monitor_state stop && wait_until 30 no_zmc \
+    && monitor_state start && wait_until 30 zmc_pid && wait_until 60 capturing
+}
+use_second_path() {
+  db "UPDATE Monitors SET SecondPath='rtsp://127.0.0.1:8554/$1' WHERE Id=$(monitor_id)"
+  restart_capture && wait_until 30 test -S "$(second_socket)"
+}
+no_second_path() {
+  db "UPDATE Monitors SET SecondPath=NULL WHERE Id=$(monitor_id)"
+  restart_capture && no_second_socket
+}
+# zm-api's RTSP server is off by default. Its default port is the camera's.
+RTSP_DROPIN=/run/systemd/system/zm-api.service.d/90-e2e-rtsp.conf
+restart_zm_api() { systemctl daemon-reload && systemctl restart zm-api.service && wait_until 60 api_up; }
+rtsp_server_on() {
+  mkdir -p "$(dirname "$RTSP_DROPIN")"
+  printf '[Service]\nEnvironment=APP_STREAMING__RTSP__ENABLED=true APP_STREAMING__RTSP__PORT=8654\n' >"$RTSP_DROPIN"
+  restart_zm_api
+}
+rtsp_server_off() { rm -f "$RTSP_DROPIN"; restart_zm_api; }
+rtsp_link() {
+  api POST "/api/v3/live/$(monitor_id)/rtsp/link?stream=$1" \
+    -H 'content-type: application/json' -d '{"ttl_seconds":600}'
+}
+# rtsp_link_serves ASKED SERVED   the link response names the stream served.
+rtsp_link_serves() {
+  local link; link="$(rtsp_link "$1")" || return 1
+  echo "$link" | jq -c 'del(.token, .url, .tls_url)'
+  [[ "$(echo "$link" | jq -r .stream)" == "$2" ]]
+}
+# rtsp_link_plays STREAM WIDTH   ffprobe reads packets of a picture this wide.
+rtsp_link_plays() {
+  local url got
+  url="$(rtsp_link "$1" | jq -er .url)" || return 1
+  got="$(timeout 40 ffprobe -v error -rtsp_transport tcp -read_intervals '%+3' \
+    -select_streams v:0 -count_packets -show_entries stream=width,nb_read_packets \
+    -of csv=p=0 "$url" 2>>"$ARTIFACTS/ffprobe-rtsp.log" | head -1)"
+  echo "wanted width $2, got width,packets: ${got:-nothing}"
+  [[ "${got%%,*}" == "$2" && "${got##*,}" -gt 0 ]]
+}
+no_secondary_source() {
+  api_json GET /api/v3/live/sources '[.sources[] | select(.stream == "secondary")] | length == 0'
+}
 # Live HLS is H.265: the init segment's sample entry is hvc1 or hev1.
 hls_is_hevc() {
   local id file="$STATE/init.mp4"; id="$(monitor_id)"
@@ -274,14 +322,19 @@ hls_is_hevc() {
   api DELETE "/api/v3/live/${id}/stop" >/dev/null 2>&1 || true
   return $rc
 }
+# webrtc_plays [QUERY]   QUERY adds play.html parameters, such as mode=whep.
 webrtc_plays() {
-  local id log="$ARTIFACTS/webrtc-chromium.log"
+  # A log for each set of parameters, so a later check keeps an earlier log.
+  local id log="$ARTIFACTS/webrtc-chromium${1:+-${1//[^a-z0-9]/-}}.log"
   id="$(monitor_id)"
-  local url="file:///e2e/webrtc/play.html?api=${API}&mid=${id}&token=${TOKEN}"
+  local url="file:///e2e/webrtc/play.html?api=${API}&mid=${id}&token=${TOKEN}${1:+&$1}"
+  local extra=()
+  # The page is a file:// origin, which CORS refuses for WHEP's fetch.
+  [[ "${1:-}" != *mode=whep* ]] || extra=(--disable-web-security)
   : >"$log"
   timeout 60 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
     --autoplay-policy=no-user-gesture-required --enable-logging=stderr --v=0 \
-    --user-data-dir="$STATE/chromium" "$url" >/dev/null 2>>"$log" &
+    --user-data-dir="$STATE/chromium" ${extra[@]+"${extra[@]}"} "$url" >/dev/null 2>>"$log" &
   local pid=$!
   wait_until 45 grep -q 'E2E_WEBRTC_' "$log"
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
