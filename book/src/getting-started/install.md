@@ -5,12 +5,29 @@ API and leaves ZoneMinder's daemons alone, so it is safe to put on a live box.
 That is the starting point; [takeover](../guide/takeover.md) is where it is
 meant to end up, whenever you choose to switch.
 
+## What you need
+
+**ZoneMinder 1.39.57 or newer.** That is ZoneMinder's development series; the
+stable 1.38 and 1.36 releases are too old. Upstream publishes development
+builds for Debian and Ubuntu at [zmrepo](https://zmrepo.zoneminder.com). Playing
+a camera's [sub stream](../guide/streaming.md#the-cameras-sub-stream) needs
+1.39.60.
+
+Check what you have:
+
+```bash
+mysql zm -e "SELECT Value FROM Config WHERE Name = 'ZM_DYN_DB_VERSION'"
+```
+
+On an older ZoneMinder, [upgrade it first](upgrading.md). zm-api installed
+beside one answers every API call with 503 and leaves it alone.
+
 ## Packages
 
 ```bash
 # One .deb per release: ubuntu-26.04, ubuntu-24.04, debian-13 (Raspberry Pi OS uses debian-13)
 sudo apt install ./zm-api_*_debian-13_arm64.deb
-sudo dnf install zm-api-*.rpm    # Fedora / RHEL / Rocky / Alma
+sudo dnf install zm-api-*.rpm    # Fedora 45
 sudo zypper install zm-api-*.rpm # openSUSE
 ```
 
@@ -60,18 +77,16 @@ sorts after `10-account.conf` and wins.
 > **What the first start does to an existing ZoneMinder database.** The `.deb`
 > and `.rpm` start the service as part of the install, so this happens then.
 >
-> - Schema at ZoneMinder 1.39.1 or later: adopted in place. zm-api records which
->   upstream updates the schema already has and creates its own tables. If the
->   schema is behind the version zm-api mirrors, it also applies the upstream
->   updates in between, the ones `zmupdate.pl` would. A schema ahead of it is
->   left as it is.
-> - Schema older than 1.39.1: nothing is changed, and the journal says to run
->   `zm-api-db bridge`. See [Upgrading an existing ZoneMinder](upgrading.md).
+> - Schema at ZoneMinder 1.39.57 or later: adopted in place. zm-api records
+>   which upstream updates the schema already has and creates its own tables.
+>   It changes none of ZoneMinder's.
+> - Older schema: nothing is changed. zm-api answers 503, and the journal says
+>   why. See [Upgrading an existing ZoneMinder](upgrading.md).
 >
 > zm-api only *warns* when startup migrations fail, so a database left in the
 > wrong state gives you a service that looks healthy with features silently
-> missing. Back up before installing beside anything older than current
-> ZoneMinder, and check `journalctl -u zm-api | grep -i migrat` afterwards.
+> missing. Back up first, and check `journalctl -u zm-api | grep -i migrat`
+> afterwards.
 
 ## From source
 

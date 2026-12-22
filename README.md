@@ -36,9 +36,16 @@ package does not install on Ubuntu 24.04 or Debian 13. Raspberry Pi OS uses the
 Debian package of the same version. On any other release, build from source or
 ask for a target to be added.
 
-**Already running ZoneMinder?** Migrate its database before the first start —
-`zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm`. Only a fresh, empty database
-should use `zm-api-db up`. See `man 8 zm-api-db`.
+**This alpha needs ZoneMinder 1.39.57 or newer**, which today means a development build
+([zmrepo](https://zmrepo.zoneminder.com) has them). The stable 1.38 and 1.36 releases are
+too old: zm-api answers every API call with 503 on their databases and changes nothing.
+Playing a camera's sub stream needs 1.39.60.
+
+**Already running ZoneMinder?** Back up its database, upgrade ZoneMinder itself, then
+install zm-api. It adopts the database on first start. Don't run `zm-api-db bridge` under a
+ZoneMinder you still use: it upgrades only the database, past what an older ZoneMinder
+works with, and has no undo. See
+[Upgrading](book/src/getting-started/upgrading.md).
 
 📖 **[Full documentation](https://zoneminder.com/zm-api/)** — install, configuration,
 deployment architecture, and a browsable

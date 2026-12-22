@@ -81,8 +81,8 @@ ZoneMinder's daemons alone, so nothing about your current setup has changed.
 Next steps:
   1. Database — zm-api reads /etc/zm/zm.conf automatically. Override in
      ${CONFIG_DIR}/zm-api.env only if the database is elsewhere.
-  2. Existing ZoneMinder database? Migrate it before first start:
-       zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm
+  2. zm-api needs ZoneMinder 1.39.57 or newer. Upgrade an older ZoneMinder
+     first; zm-api then adopts its database on first start.
      A fresh, empty database instead: zm-api-db up -u mysql://...
   3. Serving a dashboard from another origin? Set APP_SERVER__ALLOWED_ORIGINS
      in ${CONFIG_DIR}/zm-api.env, or the browser will block every request.

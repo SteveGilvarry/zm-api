@@ -25,25 +25,24 @@ for how ZoneMinder, zm-api, and a dashboard fit together.
 
 ## Upgrading an existing ZoneMinder database
 
-**This is the step most likely to be skipped, and it fails quietly.** zm-api runs
-pending migrations at startup but only *warns* if they fail, so a database left in
-the wrong state yields a service that starts, answers requests, and has features
-silently missing.
+zm-api needs the schema of the ZoneMinder version it mirrors
+(`CUTOVER_ZM_VERSION`) or newer. Against an older one it answers 503, changes
+nothing and leaves the daemons alone. Operators upgrade ZoneMinder itself, and
+zm-api adopts the database at its next start.
 
-There are two distinct cases and they need different commands:
-
-| Database | Command |
+| Database | What to do |
 | --- | --- |
-| Existing ZoneMinder (1.26.0+) | `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm` |
+| ZoneMinder in use, older than the mirrored version | Upgrade ZoneMinder |
+| ZoneMinder database that no older ZoneMinder uses any more | `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm` |
 | Fresh / empty | `zm-api-db up -u mysql://...` |
 
-`bridge` walks the embedded `zm_update` chain, converges triggers, stamps the
-baseline migration as applied, then runs the rest. `up` assumes it is *creating*
-the schema — never run it against a database that already has ZoneMinder tables.
+`bridge` upgrades only the database. It drops columns ZoneMinder 1.38 and 1.36
+still use, so it breaks one that is still running, and it has no undo. Back up
+first, and check the result with `zm-api-db status`. `up` assumes it is
+*creating* the schema. Full details in `man 8 zm-api-db`.
 
-Back up first (`bridge` rewrites schema across many ZoneMinder versions in one
-pass and has no undo), and check the result with `zm-api-db status`. Full details
-in `man 8 zm-api-db`.
+zm-api only warns when its own startup migrations fail, so the service then
+starts with features missing. Check the journal after an upgrade.
 
 > The tool is built by cargo as `migrator` (the name `scripts/*-parity.sh` use)
 > and installed as `/usr/bin/zm-api-db`.
