@@ -163,6 +163,7 @@ impl ManagedProcess {
         self.child = Some(child);
         self.set_state(ProcessState::Running);
         self.started_at = Some(Instant::now());
+        self.reset_activity();
         // A spawn is always intentional, so supervision is re-armed here.
         // `stop_daemon` clears the flag to keep the health loop from
         // resurrecting a deliberate stop; without this a later start
@@ -370,8 +371,8 @@ impl ManagedProcess {
         }
     }
 
-    /// Reset activity tracking (call after restart).
-    pub fn reset_activity(&mut self) {
+    /// Forget the activity seen so far, which was the previous child's.
+    fn reset_activity(&mut self) {
         self.last_cpu_time = None;
         self.last_active_at = None;
         self.last_heartbeat_age = None;
@@ -545,6 +546,24 @@ mod tests {
         assert_eq!(ProcessState::Stopped.to_string(), "stopped");
         assert_eq!(ProcessState::Running.to_string(), "running");
         assert_eq!(ProcessState::Failed.to_string(), "failed");
+    }
+
+    /// The idle time of the process that exited says nothing about its
+    /// replacement, which the watchdog killed within the same tick.
+    #[tokio::test]
+    async fn a_new_child_starts_with_no_idle_time() {
+        let max = Duration::from_secs(30);
+        let mut process = ManagedProcess::new("zmc -m 7", "zmc", "zmc", vec![], true, Some(7));
+        process.last_active_at = Some(Instant::now() - max - Duration::from_secs(1));
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn test child");
+        process.set_child(child);
+        assert!(!process.appears_hung(max));
+        if let Some(mut child) = process.take_child() {
+            let _ = child.kill().await;
+        }
     }
 
     /// Regression: attaching a fresh child after a crash must NOT forget the
