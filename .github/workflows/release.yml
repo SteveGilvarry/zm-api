@@ -323,6 +323,16 @@ jobs:
             esac
           done
 
+      # GitHub turns `~` into `.` in the names of release files. Do it first, so
+      # SHA256SUMS lists the names people download. Package tools read the
+      # version inside the package, not the file name.
+      - name: Use the names GitHub will show
+        run: |
+          for file in artifacts/*~*; do
+            [ -e "$file" ] || continue
+            mv -n "$file" "${file//\~/.}"
+          done
+
       - name: List artifacts
         run: ls -lR artifacts || true
 
