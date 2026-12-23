@@ -193,15 +193,22 @@ lineage and uses SemVer pre-releases while it stabilises:
 
 ## Install testing (CI)
 `packaging/e2e/` installs the built package on a container running systemd and
-walks the whole process. `.github/workflows/packaging.yml` runs it on pull
-requests that touch packaging, on `master`, and nightly. The `Release` workflow
-runs it on the exact artifacts it is about to publish, and a package that fails
-is held back while the rest go out.
+walks the whole process. `.github/workflows/packaging.yml` runs it:
+
+- on pull requests that touch the daemon, configuration, migrations, stream
+  source, settings or dependencies, for Debian 13 amd64 only;
+- on pull requests that change packaging itself, for every distro we ship;
+- every night, for every distro we ship;
+- every week, for Rocky 9 and 10, which we don't ship yet (#317).
+
+Start the workflow by hand to run all of them on a branch. The `Release`
+workflow runs the test on the exact artifacts it is about to publish, and a
+package that fails is held back while the rest go out.
 
 | Distro | ZoneMinder under test | Flow |
 | --- | --- | --- |
 | Ubuntu 26.04, Ubuntu 24.04 and Debian 13 (amd64, arm64) | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
-| Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not yet proven, reported without failing the workflow |
+| Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not shipped and never passed, so a failure doesn't fail the workflow |
 | Fedora 45, openSUSE Tumbleweed, Arch | none published | database → layout → install → passive → upgrade → remove → standalone |
 
 With ZoneMinder present, a synthetic RTSP camera feeds a monitor that records

@@ -10,9 +10,16 @@ name: Packaging
 # stream-socket change there should show up here the next morning, not on a
 # user's machine.
 #
-# Not on push to master: the pull request already tested the same code, and
-# running again on every merge doubled a slow job. The nightly run covers
-# master, and ZoneMinder master moving under it.
+# Which distros run depends on the trigger (the `plan` job):
+#   pull request  Debian 13 amd64, which also has the browser check. Every
+#                 distro we ship when packaging itself changes.
+#   nightly       every distro we ship
+#   weekly        the ones we don't ship yet, to see whether they work now
+#   by hand       all of them
+#
+# Not on push to master: the pull request already tested the same code. The
+# nightly run covers master, and ZoneMinder master moving under it. The
+# Release workflow builds and tests its own packages.
 on:
   pull_request:
     branches: [master, main]
@@ -29,10 +36,13 @@ on:
       - '.github/workflows/packaging.yml'
   schedule:
     - cron: '17 3 * * *'
+    # Weekly. The plan job matches this string.
+    - cron: '17 20 * * 0'
   workflow_dispatch:
 
 concurrency:
-  group: packaging-${{ github.ref }}
+  # The schedule keeps the nightly and weekly runs from cancelling each other.
+  group: packaging-${{ github.ref }}-${{ github.event.schedule }}
   cancel-in-progress: true
 
 # Nothing here writes to the repository; without this the token gets the
@@ -62,7 +72,67 @@ jobs:
           shellcheck -S warning -e SC1091,SC2034,SC2154 \
             packaging/e2e/distros.sh packaging/e2e/guest/lib.sh packaging/e2e/guest/stages/*.sh
 
+  plan:
+    name: Choose distros
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.choose.outputs.include }}
+    steps:
+      # A pull request is checked out as its merge commit, so with two commits
+      # the diff against the first parent is what the pull request changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: choose
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          # The package is built and installed inside the distro's own
+          # container, so the runner's release does not matter: it only
+          # supplies Docker and the architecture.
+          #
+          # flow "zoneminder master" runs beside ZoneMinder. "package" has no
+          # upstream master package: install, accounts, upgrade, removal.
+          shipped='[
+            {"distro": "ubuntu-26.04", "arch": "amd64", "flow": "zoneminder master"},
+            {"distro": "ubuntu-26.04", "arch": "arm64", "flow": "zoneminder master"},
+            {"distro": "ubuntu-24.04", "arch": "amd64", "flow": "zoneminder master"},
+            {"distro": "ubuntu-24.04", "arch": "arm64", "flow": "zoneminder master"},
+            {"distro": "debian-13", "arch": "amd64", "flow": "zoneminder master"},
+            {"distro": "debian-13", "arch": "arm64", "flow": "zoneminder master"},
+            {"distro": "fedora-45", "arch": "amd64", "flow": "package"},
+            {"distro": "opensuse-tumbleweed", "arch": "amd64", "flow": "package"},
+            {"distro": "arch", "arch": "amd64", "flow": "package"}
+          ]'
+          # Have never run green (#317). zm-api's package builds, but zmrepo
+          # has no ZoneMinder for them that works: on 23 December 2026, EL9
+          # had 1.39.46 against the 1.39.57 zm-api needs, and EL10's needed a
+          # zoneminder-httpd that is not there. They report their result
+          # without failing the workflow.
+          unproven='[
+            {"distro": "rocky-10", "arch": "amd64", "flow": "zoneminder master", "unproven": true},
+            {"distro": "rocky-9", "arch": "amd64", "flow": "zoneminder master", "unproven": true}
+          ]'
+          case "$EVENT" in
+            pull_request)
+              changed="$(git diff --name-only HEAD^1 HEAD)"
+              if grep -qE '^(packaging/|scripts/package\.sh$|\.github/workflows/packaging\.yml$)' <<<"$changed"; then
+                chosen="$shipped"
+              else
+                chosen="$(jq '[.[] | select(.distro == "debian-13" and .arch == "amd64")]' <<<"$shipped")"
+              fi ;;
+            schedule)
+              if [ "$SCHEDULE" = '17 20 * * 0' ]; then chosen="$unproven"; else chosen="$shipped"; fi ;;
+            *)
+              chosen="$(jq -s 'add' <<<"$shipped $unproven")" ;;
+          esac
+          chosen="$(jq -c 'map(.runner = if .arch == "arm64" then "ubuntu-24.04-arm" else "ubuntu-24.04" end)' <<<"$chosen")"
+          jq -r '.[] | "- \(.distro) \(.arch)"' <<<"$chosen" >>"$GITHUB_STEP_SUMMARY"
+          echo "include=$chosen" >>"$GITHUB_OUTPUT"
+
   e2e:
+    needs: plan
     name: ${{ matrix.distro }} ${{ matrix.arch }} (${{ matrix.flow }})
     runs-on: ${{ matrix.runner }}
     # A distro marked unproven reports its result without failing the workflow.
@@ -70,25 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Against ZoneMinder master. The package is built and installed
-          # inside the distro's own container, so the runner's release does
-          # not matter: it only supplies Docker and the architecture.
-          - { distro: ubuntu-26.04, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
-          - { distro: ubuntu-26.04, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
-          - { distro: ubuntu-24.04, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
-          - { distro: ubuntu-24.04, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
-          - { distro: debian-13, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master }
-          - { distro: debian-13, arch: arm64, runner: ubuntu-24.04-arm, flow: zoneminder master }
-          # Have never run green. The package builds, but zmrepo's Enterprise
-          # Linux builds of ZoneMinder lag master (1.39.46 on 5 December 2026,
-          # against the 1.39.57 zm-api needs), so the install walk stops.
-          - { distro: rocky-10, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master, unproven: true }
-          - { distro: rocky-9, arch: amd64, runner: ubuntu-24.04, flow: zoneminder master, unproven: true }
-          # No upstream master package: install, accounts, upgrade, removal.
-          - { distro: fedora-45, arch: amd64, runner: ubuntu-24.04, flow: package }
-          - { distro: opensuse-tumbleweed, arch: amd64, runner: ubuntu-24.04, flow: package }
-          - { distro: arch, arch: amd64, runner: ubuntu-24.04, flow: package }
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -110,6 +162,10 @@ jobs:
 
       - name: Install it and walk the install process
         run: packaging/e2e/run.sh ${{ matrix.distro }}
+
+      - name: Say that an unproven distro works now
+        if: matrix.unproven
+        run: echo "::notice title=${{ matrix.distro }} passes::it can move to the shipped list and the Release workflow (#317)"
 
       # ZoneMinder master ahead of the schema zm-api mirrors is expected for a
       # few days after an upstream change. It is worth a notice, not a failure.
