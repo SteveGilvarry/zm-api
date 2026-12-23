@@ -87,7 +87,8 @@ pub struct CreateNotificationRequest {
     pub token: String,
     #[garde(skip)]
     pub platform: PushPlatform,
-    /// Comma-separated monitor ids to notify for; empty or absent for all.
+    /// Comma-separated monitor ids to notify for; empty or absent for all
+    /// the caller can see.
     #[garde(custom(monitor_ids))]
     pub monitor_list: Option<String>,
     /// Minimum seconds between pushes.

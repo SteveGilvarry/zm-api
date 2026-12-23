@@ -9,6 +9,7 @@ use crate::server::state::AppState;
 use crate::service::token;
 use crate::util::claim::UserClaims;
 use crate::util::password;
+use crate::util::revocation::TokenRevocations;
 use tracing::info;
 
 /// Single error returned for any login failure. Identical wording, status,
@@ -19,19 +20,68 @@ fn invalid_credentials() -> AppError {
     AppError::UnauthorizedError("Invalid username or password".to_string())
 }
 
-pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<TokenResponse> {
+/// The user name, and the password, of the account ZoneMinder installs.
+const STOCK_ADMIN: &str = "admin";
+
+/// Where a login came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Client {
+    /// This host, straight to the listener.
+    Local,
+    /// Anywhere else, including through a proxy on this host.
+    Remote,
+}
+
+impl Client {
+    /// `peer` is the socket's address. A request that came through a proxy
+    /// says so in a forwarding header, and then the proxy being on this host
+    /// says nothing about the client.
+    pub fn of(peer: Option<std::net::IpAddr>, headers: &axum::http::HeaderMap) -> Self {
+        let here = peer.is_some_and(|ip| ip.to_canonical().is_loopback());
+        let proxied = headers.keys().any(|name| {
+            let name = name.as_str();
+            name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-")
+        });
+        if here && !proxied {
+            Self::Local
+        } else {
+            Self::Remote
+        }
+    }
+}
+
+pub async fn login(
+    state: &AppState,
+    req: LoginRequest,
+    client: Client,
+) -> AppResult<TokenResponse> {
     info!("Login attempt for user: {}", req.username);
     let user_opt = user::find_by_username_and_status(&state.db, &req.username, true).await?;
     // Pull the hash out before consuming user_opt — verify spends bcrypt's
     // wall-clock cost on the dummy hash when the user lookup missed, so the
     // "no such user" path doesn't return faster than "wrong password".
     let user_hash = user_opt.as_ref().map(|u| u.password.clone());
+    let password_is_stock = req.password == STOCK_ADMIN;
     let password_ok = password::verify_existing_or_dummy(req.password, user_hash).await;
 
     let user = match (user_opt, password_ok) {
         (Some(u), true) => u,
         _ => return Err(invalid_credentials()),
     };
+
+    // The password matched, so this tells the client nothing it didn't know.
+    if client == Client::Remote
+        && !state.config.server.allow_stock_password
+        && user.username == STOCK_ADMIN
+        && password_is_stock
+    {
+        return Err(AppError::PermissionDeniedError(
+            "The admin account still has ZoneMinder's default password, which only works from \
+             the server itself. Change it there or in ZoneMinder's own user page, or set \
+             server.allow_stock_password."
+                .to_string(),
+        ));
+    }
 
     // The user's own levels raised by their role's (#143).
     let perms = crate::util::authz::effective_permissions(&state.db, &user).await?;
@@ -92,11 +142,19 @@ pub async fn refresh_token(state: &AppState, req: RefreshTokenRequest) -> AppRes
             "Token has been revoked".to_string(),
         ));
     }
+    let now = crate::util::time::unix_now();
+    let began = user_claims.session_start();
+    let max_days = state.config.server.session_max_days;
+    if max_days > 0 && now - began > i64::from(max_days) * 86_400 {
+        return Err(AppError::UnauthorizedError(
+            "The session is too old to refresh; please sign in again".to_string(),
+        ));
+    }
     info!("Set new session for user: {}", user.id);
     // Re-read permissions from the user row (and their role) so a refresh
     // picks up any permission changes made since the previous token was issued.
     let perms = crate::util::authz::effective_permissions(&state.db, &user).await?;
-    let resp = token::generate_tokens(user.username, user.id, perms)?;
+    let resp = token::generate_tokens_for_session(now, began, user.username, user.id, perms)?;
     info!("Refresh token success: {user_claims:?}");
     Ok(resp)
 }
@@ -143,17 +201,60 @@ pub async fn change_password(
     Ok(())
 }
 
+/// Bring `revocations` up to date with the `Users` table.
+pub async fn read_accounts(
+    db: &sea_orm::DatabaseConnection,
+    revocations: &TokenRevocations,
+) -> AppResult<()> {
+    // Before the query: an account made while it runs has newer tokens.
+    let as_of = crate::util::time::unix_now();
+    let accounts = user::accounts(db).await?;
+    for a in &accounts {
+        if a.token_floor > 0 {
+            revocations.revoke(a.id, a.token_floor);
+        }
+    }
+    let enabled = accounts.iter().filter(|a| a.enabled).map(|a| a.id);
+    revocations.set_accounts(enabled.collect(), as_of);
+    Ok(())
+}
+
+/// How often the `Users` table is read again.
+const ACCOUNTS_SYNC: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keep `revocations` up to date with the `Users` table.
+///
+/// Access tokens are checked against memory only. ZoneMinder's own user page
+/// disables and deletes accounts by changing the row, and in a multi-server
+/// install another server may have handled a logout, so without this their
+/// tokens would go on being accepted here until they expired.
+pub fn follow_accounts(
+    db: std::sync::Arc<sea_orm::DatabaseConnection>,
+    revocations: std::sync::Arc<TokenRevocations>,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(ACCOUNTS_SYNC);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if let Err(e) = read_accounts(db.as_ref(), &revocations).await {
+                tracing::debug!("re-reading the user accounts failed: {e}");
+            }
+        }
+    });
+}
+
 /// Whether ZoneMinder's stock login, `admin` with the password `admin`, is
 /// still good here: the account is enabled for the API and has that password.
 /// Every install starts with it, and everyone knows it.
 pub async fn stock_admin_login_works(users: &[crate::entity::users::Model]) -> bool {
     let Some(admin) = users
         .iter()
-        .find(|u| u.username == "admin" && u.enabled != 0 && u.api_enabled != 0)
+        .find(|u| u.username == STOCK_ADMIN && u.enabled != 0 && u.api_enabled != 0)
     else {
         return false;
     };
-    password::verify_existing_or_dummy("admin".to_string(), Some(admin.password.clone())).await
+    password::verify_existing_or_dummy(STOCK_ADMIN.to_string(), Some(admin.password.clone())).await
 }
 
 #[cfg(test)]
@@ -195,6 +296,7 @@ mod tests {
                 username: "alice".into(),
                 password: plain,
             },
+            Client::Remote,
         )
         .await
         .unwrap();
@@ -271,7 +373,7 @@ mod tests {
             username: "alice".into(),
             password: plain,
         };
-        let resp = login(&state, req).await.unwrap();
+        let resp = login(&state, req, Client::Remote).await.unwrap();
         assert!(!resp.access_token.is_empty());
         assert!(!resp.refresh_token.is_empty());
     }
@@ -314,6 +416,7 @@ mod tests {
                 username: "carol".into(),
                 password: plain,
             },
+            Client::Remote,
         )
         .await
         .unwrap();
@@ -344,6 +447,7 @@ mod tests {
                 username: "bob".into(),
                 password: "wrong".into(),
             },
+            Client::Remote,
         )
         .await
         .expect_err("should fail");
@@ -367,6 +471,7 @@ mod tests {
                 username: "nobody".into(),
                 password: "x".into(),
             },
+            Client::Remote,
         )
         .await
         .expect_err("should fail");
@@ -484,6 +589,7 @@ mod tests {
                 username: "carol".into(),
                 password: "anything".into(),
             },
+            Client::Remote,
         )
         .await
         .expect_err("api-disabled user must not authenticate");
@@ -491,5 +597,127 @@ mod tests {
             matches!(err, AppError::UnauthorizedError(_)),
             "api-disabled user should surface UnauthorizedError, got {err:?}"
         );
+    }
+
+    /// A client elsewhere must not get in on the password everyone knows; the
+    /// person installing it, on the host, still can.
+    #[tokio::test]
+    async fn the_stock_login_works_from_this_host_only() {
+        let stock = crate::util::password::hash("admin".to_string())
+            .await
+            .unwrap();
+        let attempt = |username: &'static str, client: Client, allow: bool| {
+            let db = MockDatabase::new(DatabaseBackend::MySql)
+                .append_query_results::<crate::entity::users::Model, _, _>(vec![vec![mk_user(
+                    username, &stock,
+                )]])
+                .into_connection();
+            let mut state = AppState::for_test_with_db(db);
+            let mut config = (*state.config).clone();
+            config.server.allow_stock_password = allow;
+            state.config = std::sync::Arc::new(config);
+            async move {
+                let req = LoginRequest {
+                    username: username.into(),
+                    password: "admin".into(),
+                };
+                login(&state, req, client).await
+            }
+        };
+
+        let err = attempt("admin", Client::Remote, false).await.unwrap_err();
+        assert!(
+            matches!(&err, AppError::PermissionDeniedError(m) if m.contains("password")),
+            "{err:?}"
+        );
+        assert!(attempt("admin", Client::Local, false).await.is_ok());
+        assert!(attempt("admin", Client::Remote, true).await.is_ok());
+        // Somebody else's choice of a bad password is their own affair.
+        assert!(attempt("alice", Client::Remote, false).await.is_ok());
+    }
+
+    #[test]
+    fn a_proxied_client_is_not_local() {
+        use axum::http::HeaderMap;
+        let ip = |s: &str| Some(s.parse().unwrap());
+        let none = HeaderMap::new();
+        for here in ["127.0.0.1", "127.8.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(Client::of(ip(here), &none), Client::Local, "{here}");
+        }
+        for away in [
+            "192.168.1.5",
+            "172.17.0.1",
+            "2001:db8::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert_eq!(Client::of(ip(away), &none), Client::Remote, "{away}");
+        }
+        assert_eq!(Client::of(None, &none), Client::Remote);
+        // Apache on this host, passing on somebody else's request.
+        for header in [
+            "x-forwarded-for",
+            "x-real-ip",
+            "forwarded",
+            "x-forwarded-host",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header, "anything".parse().unwrap());
+            assert_eq!(
+                Client::of(ip("127.0.0.1"), &headers),
+                Client::Remote,
+                "{header}"
+            );
+        }
+    }
+
+    /// Refreshing hands out a fresh hour each time. Without an end to it, a
+    /// stolen refresh token is good for as long as the thief likes.
+    #[tokio::test]
+    async fn a_session_cannot_be_refreshed_for_ever() {
+        const DAY: i64 = 86_400;
+        let now = crate::util::time::unix_now();
+        let refresh = |auth_time: Option<i64>, max_days: u32| {
+            let db = MockDatabase::new(DatabaseBackend::MySql)
+                .append_query_results::<crate::entity::users::Model, _, _>(vec![vec![mk_user(
+                    "dave", "hash",
+                )]])
+                .into_connection();
+            let mut state = AppState::for_test_with_db(db);
+            let mut config = (*state.config).clone();
+            config.server.session_max_days = max_days;
+            state.config = std::sync::Arc::new(config);
+            let mut claims = UserClaims::new(
+                std::time::Duration::from_secs(3600),
+                "dave".into(),
+                1,
+                UserPermissions::default(),
+                crate::util::claim::TokenType::Refresh,
+            );
+            claims.auth_time = auth_time;
+            let token = claims
+                .encode(&crate::constant::REFRESH_TOKEN_ENCODE_KEY)
+                .unwrap();
+            async move { refresh_token(&state, RefreshTokenRequest { token }).await }
+        };
+
+        // Within the limit, and the login's time is passed on unchanged.
+        let began = now - 29 * DAY;
+        let resp = refresh(Some(began), 30).await.unwrap();
+        for claims in [
+            UserClaims::decode_access(&resp.access_token).unwrap(),
+            UserClaims::decode_refresh(&resp.refresh_token)
+                .unwrap()
+                .claims,
+        ] {
+            assert_eq!(claims.auth_time, Some(began));
+            assert!(claims.iat >= now);
+        }
+        // Past it.
+        let err = refresh(Some(now - 31 * DAY), 30).await.unwrap_err();
+        assert!(matches!(err, AppError::UnauthorizedError(_)), "{err:?}");
+        // No limit.
+        assert!(refresh(Some(now - 400 * DAY), 0).await.is_ok());
+        // A token from before the field existed starts counting now.
+        assert!(refresh(None, 30).await.is_ok());
     }
 }

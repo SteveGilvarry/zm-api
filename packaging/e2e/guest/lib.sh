@@ -11,8 +11,8 @@ set -euo pipefail
 API="http://127.0.0.1:8080"
 ADMIN_USER="admin"
 ADMIN_PASS="e2e-Passw0rd"
-# bcrypt of ADMIN_PASS. ZoneMinder ships admin/admin, which zm-api's login
-# rejects as too short, and no tool present on every distro makes a bcrypt
+# bcrypt of ADMIN_PASS. ZoneMinder ships admin/admin, which zm-api accepts only
+# from the host itself, and no tool present on every distro makes a bcrypt
 # hash, so the hash is fixed here.
 ADMIN_HASH='$2y$10$kg84EmgkSvJcXvx7QIiK6uBADL59AZgjGa7ScGhBttdDJWVBRbyIa'
 MONITOR_NAME="e2e-cam"

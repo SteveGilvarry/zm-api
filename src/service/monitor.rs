@@ -4,6 +4,7 @@ use crate::dto::request::{
 };
 use crate::dto::response::MonitorResponse;
 use crate::dto::{PaginatedResponse, PaginationParams};
+use crate::entity::sea_orm_active_enums::MonitorType;
 use crate::entity::{monitors, zones};
 use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
@@ -415,6 +416,40 @@ pub fn ensure_may_set_event_commands(
     Ok(())
 }
 
+/// Whether a monitor of this type opens `path` as a file on this server. A
+/// `Remote` monitor's path is a path on the camera.
+fn reads_a_file(kind: &MonitorType, path: Option<&str>) -> bool {
+    *kind != MonitorType::Remote && path.is_some_and(|p| p.trim_start().starts_with('/'))
+}
+
+/// A monitor plays whatever file its path names, another monitor's recordings
+/// included. So a caller who may not see every monitor can't point one at a
+/// file. Saving a path that was already there is fine.
+fn ensure_may_read_files(
+    scope: &MonitorScope,
+    before: &monitors::Model,
+    req: &UpdateMonitorRequest,
+) -> AppResult<()> {
+    if !scope.is_restricted() {
+        return Ok(());
+    }
+    let kind = req.r#type.as_ref().unwrap_or(&before.r#type);
+    for (old, new) in [
+        (&before.path, &req.path),
+        (&before.second_path, &req.second_path),
+    ] {
+        let path = new.as_ref().or(old.as_ref()).map(String::as_str);
+        let unchanged = old.as_deref() == path && reads_a_file(&before.r#type, path);
+        if reads_a_file(kind, path) && !unchanged {
+            return Err(AppError::PermissionDeniedError(
+                "only a user with access to every monitor may point one at a file on the server"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn update(
     state: &AppState,
     id: u32,
@@ -447,6 +482,8 @@ pub async fn update(
             &monitor_model.event_end_command,
         ],
     )?;
+
+    ensure_may_read_files(scope, &monitor_model, &req)?;
 
     // The row as it was, to stop its daemons with after the save.
     let before = monitor_model.clone();

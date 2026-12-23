@@ -143,6 +143,9 @@ ffplay -rtsp_transport tcp "rtsp://zm.example:8554/live/1?st=…"
 - **Transport.** RTP travels over the RTSP connection (interleaved TCP). A
   client that asks for UDP gets `461 Unsupported Transport`, and FFmpeg and VLC
   then retry over TCP.
+- **Timeouts.** A connection that has set up a stream but isn't playing it is
+  closed when its link expires. A player that stops reading for 20 seconds is
+  disconnected.
 - **Codecs.** H.264 or H.265, whatever the camera sends. No audio yet.
 - **Errors.** A missing or bad link gets `401`, a link for another monitor
   `403`, and a monitor with no stream yet `503`. After three failed links the

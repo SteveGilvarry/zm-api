@@ -4,30 +4,53 @@ use crate::dto::{PaginatedResponse, PaginationParams};
 use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
+use crate::service::monitor_acl::MonitorScope;
+use crate::util::authz::Level;
 
-pub async fn list_all(state: &AppState) -> AppResult<Vec<SnapshotResponse>> {
-    let items = repo::snapshots::find_all(state.db()).await?;
-    Ok(items.iter().map(SnapshotResponse::from).collect())
+fn not_found(id: u32) -> AppError {
+    AppError::NotFoundError(Resource {
+        details: vec![("id".into(), id.to_string())],
+        resource_type: ResourceType::Message,
+    })
 }
 
 pub async fn list_paginated(
     state: &AppState,
     params: &PaginationParams,
+    scope: &MonitorScope,
 ) -> AppResult<PaginatedResponse<SnapshotResponse>> {
-    let (items, total) = repo::snapshots::find_paginated(state.db(), params).await?;
+    let visible = scope.visible_ids(Level::View);
+    let (items, total) =
+        repo::snapshots::find_paginated(state.db(), params, visible.as_deref()).await?;
     let responses: Vec<SnapshotResponse> = items.iter().map(SnapshotResponse::from).collect();
     Ok(PaginatedResponse::from_params(responses, total, params))
 }
 
-pub async fn get_by_id(state: &AppState, id: u32) -> AppResult<SnapshotResponse> {
-    let item = repo::snapshots::find_by_id(state.db(), id).await?;
-    let item = item.ok_or_else(|| {
-        AppError::NotFoundError(Resource {
-            details: vec![("id".into(), id.to_string())],
-            resource_type: ResourceType::Message,
-        })
-    })?;
+pub async fn get_by_id(
+    state: &AppState,
+    id: u32,
+    scope: &MonitorScope,
+) -> AppResult<SnapshotResponse> {
+    let visible = scope.visible_ids(Level::View);
+    let item = repo::snapshots::find_visible(state.db(), id, visible.as_deref())
+        .await?
+        .ok_or_else(|| not_found(id))?;
     Ok(SnapshotResponse::from(&item))
+}
+
+/// A snapshot is of the events in it. One whose events the caller can't see
+/// isn't there for them; one with some they can't see isn't theirs to change.
+async fn ensure_may_change(state: &AppState, id: u32, scope: &MonitorScope) -> AppResult<()> {
+    let Some(visible) = scope.visible_ids(Level::View) else {
+        return Ok(());
+    };
+    get_by_id(state, id, scope).await?;
+    if repo::snapshots::has_event_outside(state.db(), id, &visible).await? {
+        return Err(AppError::PermissionDeniedError(
+            "this snapshot also has events of monitors you can't see".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Who is asking: their id, and whether they are a System editor.
@@ -68,27 +91,22 @@ pub async fn update(
     caller: Caller,
     id: u32,
     req: UpdateSnapshotRequest,
+    scope: &MonitorScope,
 ) -> AppResult<SnapshotResponse> {
+    ensure_may_change(state, id, scope).await?;
     let req = author_kept(req, caller);
     let updated = repo::snapshots::update(state.db(), id, &req).await?;
-    let updated = updated.ok_or_else(|| {
-        AppError::NotFoundError(Resource {
-            details: vec![("id".into(), id.to_string())],
-            resource_type: ResourceType::Message,
-        })
-    })?;
+    let updated = updated.ok_or_else(|| not_found(id))?;
     Ok(SnapshotResponse::from(&updated))
 }
 
-pub async fn delete(state: &AppState, id: u32) -> AppResult<()> {
+pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResult<()> {
+    ensure_may_change(state, id, scope).await?;
     let ok = repo::snapshots::delete_by_id(state.db(), id).await?;
     if ok {
         Ok(())
     } else {
-        Err(AppError::NotFoundError(Resource {
-            details: vec![("id".into(), id.to_string())],
-            resource_type: ResourceType::Message,
-        }))
+        Err(not_found(id))
     }
 }
 

@@ -99,6 +99,8 @@ pub struct AccessUnitAssembler {
     /// When true, drop assembled AUs until a keyframe is seen.
     /// Ensures the stream starts with SPS+PPS+IDR for decoder init.
     needs_keyframe: bool,
+    /// The frame being received passed [`MAX_ACCESS_UNIT`]; skip to the next.
+    overflowed: bool,
 }
 
 impl Default for AccessUnitAssembler {
@@ -106,6 +108,10 @@ impl Default for AccessUnitAssembler {
         Self::new()
     }
 }
+
+/// The largest frame held for a viewer. The biggest a stream socket can send
+/// in one message is 32 MiB, and no camera's keyframe comes near it.
+const MAX_ACCESS_UNIT: usize = 32 * 1024 * 1024;
 
 impl AccessUnitAssembler {
     pub fn new() -> Self {
@@ -115,6 +121,7 @@ impl AccessUnitAssembler {
             timestamp_us: 0,
             is_keyframe: false,
             needs_keyframe: true,
+            overflowed: false,
         }
     }
 
@@ -132,10 +139,18 @@ impl AccessUnitAssembler {
             Some(c) => c,
             None => {
                 // Not a recognizable NAL — append to current buffer and continue
-                self.buf.extend_from_slice(&packet.data);
+                self.append(&packet.data);
                 return None;
             }
         };
+
+        if self.overflowed {
+            // The rest of a dropped picture is no use to anybody.
+            if !(starts_new_au || vcl && slice_starts_picture(&packet.data, packet.codec)) {
+                return None;
+            }
+            self.overflowed = false;
+        }
 
         if self.needs_keyframe {
             info!(
@@ -154,7 +169,7 @@ impl AccessUnitAssembler {
 
         if starts_new_au && self.has_vcl {
             let au = self.flush();
-            self.buf.extend_from_slice(&packet.data);
+            self.append(&packet.data);
             return self.filter_needs_keyframe(au);
         }
 
@@ -170,7 +185,7 @@ impl AccessUnitAssembler {
                 let au = self.flush();
 
                 // Start a new AU with this slice.
-                self.buf.extend_from_slice(&packet.data);
+                self.append(&packet.data);
                 self.has_vcl = true;
                 self.timestamp_us = packet.timestamp_us;
                 self.is_keyframe = packet.is_keyframe;
@@ -182,8 +197,8 @@ impl AccessUnitAssembler {
         }
 
         // Append to current AU
-        self.buf.extend_from_slice(&packet.data);
-        if vcl {
+        self.append(&packet.data);
+        if vcl && !self.overflowed {
             self.has_vcl = true;
             self.timestamp_us = packet.timestamp_us;
             if packet.is_keyframe {
@@ -191,6 +206,25 @@ impl AccessUnitAssembler {
             }
         }
         None
+    }
+
+    /// Add to the frame being assembled. A frame that passes
+    /// [`MAX_ACCESS_UNIT`] is dropped, and nothing more is sent until the next
+    /// keyframe.
+    fn append(&mut self, data: &[u8]) {
+        if self.overflowed {
+            return;
+        }
+        if self.buf.len() + data.len() > MAX_ACCESS_UNIT {
+            warn!("AU assembler: dropping a frame of more than {MAX_ACCESS_UNIT} bytes");
+            self.buf = Vec::new();
+            self.has_vcl = false;
+            self.is_keyframe = false;
+            self.needs_keyframe = true;
+            self.overflowed = true;
+            return;
+        }
+        self.buf.extend_from_slice(data);
     }
 
     /// Drop non-keyframe AUs while `needs_keyframe` is set, ensuring the
@@ -2529,5 +2563,37 @@ mod tests {
             .push(&make_h265_nal(35, &[0x50]))
             .expect("AUD flushes keyframe AU");
         assert!(au.is_keyframe);
+    }
+
+    fn slice(first_mb_zero: bool, idr: bool, len: usize) -> VideoPacket {
+        let mut data = vec![0, 0, 0, 1, if idr { 0x65 } else { 0x41 }];
+        // first_mb_in_slice is Exp-Golomb: a leading 1 bit is zero.
+        data.push(if first_mb_zero { 0x88 } else { 0x48 });
+        data.resize(len.max(6), 0xAB);
+        VideoPacket {
+            monitor_id: 1,
+            timestamp_us: 0,
+            data,
+            is_keyframe: idr,
+            codec: VideoCodec::H264,
+        }
+    }
+
+    /// A camera whose slices never start a new picture must not grow the
+    /// buffer without end, and the broken frame must not be played.
+    #[test]
+    fn an_endless_frame_is_dropped() {
+        let mut a = AccessUnitAssembler::new();
+        assert!(a.push(&slice(true, true, 100)).is_none());
+        for _ in 0..80 {
+            assert!(a.push(&slice(false, true, 1024 * 1024)).is_none());
+            assert!(a.buf.len() <= MAX_ACCESS_UNIT, "{}", a.buf.len());
+        }
+        // The next pictures: nothing until a keyframe, then that, whole.
+        assert!(a.push(&slice(true, false, 100)).is_none());
+        assert!(a.push(&slice(true, true, 200)).is_none());
+        let au = a.push(&slice(true, false, 100)).expect("the new keyframe");
+        assert!(au.is_keyframe);
+        assert_eq!(au.data.len(), 200);
     }
 }

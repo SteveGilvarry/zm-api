@@ -39,4 +39,17 @@ systemctl start zm-api.service
 check "API answers as the new account" wait_until 60 api_up
 check "login still works with the same keys" login
 
+section "A symlink the service account planted"
+# The post-install step runs as root on every upgrade. It must not write
+# through a link in the directory the service account owns.
+keys=/var/lib/zm-api/keys
+rm -f /root/e2e-planted
+mv "$keys/private_access_rsa_key.pem" "$STATE/kept.pem"
+ln -s /root/e2e-planted "$keys/private_access_rsa_key.pem"
+/usr/share/zm-api/setup-instance.sh >"$ARTIFACTS/setup-symlink.log" 2>&1 || true
+check "nothing written through it" test ! -e /root/e2e-planted
+rm -f "$keys/private_access_rsa_key.pem"
+mv "$STATE/kept.pem" "$keys/private_access_rsa_key.pem"
+check "JWT keys as they were" sha256sum -c --quiet "$STATE/keys.sha256"
+
 finish

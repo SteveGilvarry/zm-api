@@ -16,6 +16,8 @@ pub mod regex;
 pub mod result;
 pub mod retry;
 pub mod revocation;
+pub mod slots;
+pub mod stall;
 pub mod task;
 pub mod time;
 pub mod uds;

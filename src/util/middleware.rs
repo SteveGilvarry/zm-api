@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -171,8 +171,14 @@ pub(crate) fn extract_token_from_header(request: &Request) -> Option<String> {
         .map(|auth| auth[7..].trim().to_string())
 }
 
-/// Extract token from query parameter
+/// Extract token from query parameter. Only a read may use one: it is there
+/// for `<img>`, `<video>` and WebSockets, which cannot send a header, and a
+/// URL is too easily logged, shared or followed to be enough to change
+/// anything.
 pub(crate) fn extract_token_from_query(request: &Request) -> Option<String> {
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
     request.uri().query().and_then(|query| {
         // Parse query string to find 'token' parameter
         query.split('&').find_map(|pair| {
@@ -312,6 +318,25 @@ mod tests {
             extract_token_from_query(&request_with_uri("/stream?foo=1")),
             None
         );
+    }
+
+    /// A link is followed without anybody meaning to change anything, and URLs
+    /// end up in logs. Neither should be enough to write.
+    #[test]
+    fn query_token_is_only_for_reading() {
+        let with = |method: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri("/stream?token=abc")
+                .body(Body::empty())
+                .unwrap();
+            extract_token_from_query(&request)
+        };
+        assert_eq!(with("GET"), Some("abc".to_string()));
+        assert_eq!(with("HEAD"), Some("abc".to_string()));
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(with(method), None, "{method}");
+        }
     }
 
     #[test]

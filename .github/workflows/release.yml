@@ -51,8 +51,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The cache the nightly packaging run saves for this release and
-      # architecture. Read only: a release build never writes it.
+      # architecture. Read only, and for dry runs only: it holds compiled
+      # objects, so a package we sign and publish is built without it.
       - name: Restore build cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/e2e-cache
@@ -211,7 +213,9 @@ jobs:
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
+      # Not for a release, for the same reason as the package builds.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           key: ${{ env.FFMPEG_KEY }}
 

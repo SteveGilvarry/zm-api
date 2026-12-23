@@ -117,3 +117,18 @@ pub async fn find_events_for_tag(
     let events_list = paginator.fetch_page(page).await?;
     Ok((events_list, total))
 }
+
+/// Whether the tag is on an event of a monitor that isn't one of `monitors`.
+pub async fn is_on_event_outside(
+    db: &DatabaseConnection,
+    tag_id: u64,
+    monitors: &[u32],
+) -> AppResult<bool> {
+    let n = events_tags::Entity::find()
+        .join(JoinType::InnerJoin, events_tags::Relation::Events.def())
+        .filter(events_tags::Column::TagId.eq(tag_id))
+        .filter(events::Column::MonitorId.is_not_in(monitors.iter().copied()))
+        .count(db)
+        .await?;
+    Ok(n > 0)
+}

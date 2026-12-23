@@ -12,6 +12,9 @@ use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
 use crate::service::event_export as svc;
 use crate::service::monitor_acl::MonitorScope;
+use crate::util::claim::UserClaims;
+use crate::util::slots::UserSlots;
+use crate::util::stall::StallGuard;
 
 /// Export events as a zip
 ///
@@ -26,10 +29,14 @@ use crate::service::monitor_acl::MonitorScope;
 /// recording.
 const MAX_CONCURRENT_EXPORTS: usize = 4;
 
-static EXPORT_SLOTS: once_cell::sync::Lazy<std::sync::Arc<tokio::sync::Semaphore>> =
-    once_cell::sync::Lazy::new(|| {
-        std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_EXPORTS))
-    });
+/// Of those, how many one user may have.
+const MAX_EXPORTS_PER_USER: usize = 2;
+
+/// How long a client may stop reading before its export is given up.
+const EXPORT_STALL: std::time::Duration = std::time::Duration::from_secs(60);
+
+static EXPORT_SLOTS: once_cell::sync::Lazy<std::sync::Arc<UserSlots>> =
+    once_cell::sync::Lazy::new(Default::default);
 
 #[utoipa::path(
     post,
@@ -47,17 +54,22 @@ static EXPORT_SLOTS: once_cell::sync::Lazy<std::sync::Arc<tokio::sync::Semaphore
 pub async fn export_events(
     State(state): State<AppState>,
     scope: MonitorScope,
+    claims: UserClaims,
     Json(req): Json<EventExportRequest>,
 ) -> AppResult<Response> {
     req.validate().map_err(AppError::InvalidInputError)?;
     // Taken before any work, held until the archive is written.
-    let slot = EXPORT_SLOTS.clone().try_acquire_owned().map_err(|_| {
-        AppError::ServiceUnavailableError(format!(
-            "{MAX_CONCURRENT_EXPORTS} exports are already running; try again when one finishes"
-        ))
-    })?;
+    let slot = EXPORT_SLOTS
+        .try_acquire(MAX_CONCURRENT_EXPORTS, claims.uid, MAX_EXPORTS_PER_USER)
+        .ok_or_else(|| {
+            AppError::ServiceUnavailableError(format!(
+                "{MAX_CONCURRENT_EXPORTS} exports, or {MAX_EXPORTS_PER_USER} of yours, are \
+                 already running; try again when one finishes"
+            ))
+        })?;
     let exports = svc::prepare(&state, &scope, &req.ids).await?;
     let (writer, reader) = tokio::io::duplex(64 * 1024);
+    let writer = StallGuard::new(writer, EXPORT_STALL);
     let (state_for_write, parts) = (state.clone(), req.parts());
     tokio::spawn(async move {
         let _slot = slot;

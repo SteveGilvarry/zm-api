@@ -118,6 +118,7 @@ fn expired_token() -> String {
         user: "expired".to_string(),
         uid: 1,
         perms: UserPermissions::superuser(),
+        auth_time: None,
     }
     .encode(&zm_api::constant::ACCESS_TOKEN_ENCODE_KEY)
     .expect("encode expired token")

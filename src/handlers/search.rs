@@ -34,7 +34,11 @@ fn map_search_err(e: SearchError) -> AppError {
         SearchError::Disabled => {
             AppError::ServiceUnavailableError("event search is disabled".into())
         }
-        other => AppError::InternalServerError(other.to_string()),
+        // The backends' own words: addresses, and what they answered.
+        other => {
+            tracing::warn!("event search failed: {other}");
+            AppError::InternalServerError("event search failed; the server log says why".into())
+        }
     }
 }
 
@@ -278,5 +282,15 @@ mod tests {
             resolve_monitor_ids(&scope, None),
             ScopeFilter::Empty
         ));
+    }
+
+    /// The backend's text carries its address, and more.
+    #[test]
+    fn a_backend_error_is_not_passed_on() {
+        let err = map_search_err(SearchError::Store(
+            "http://user:pw@10.0.0.9:6333 refused".into(),
+        ));
+        let text = format!("{err:?}");
+        assert!(!text.contains("10.0.0.9"), "{text}");
     }
 }

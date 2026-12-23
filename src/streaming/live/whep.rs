@@ -23,6 +23,7 @@ use super::webrtc::{
 use crate::server::state::AppState;
 use crate::streaming::source::{CachedKeyframe, MonitorSource, SourceStream, VideoCodec};
 use crate::util::authz::Feature;
+use crate::util::slots::per_user_share;
 
 /// How often a playing session's user is checked again.
 pub const RECHECK: Duration = Duration::from_secs(60);
@@ -56,7 +57,7 @@ struct Entry {
     manager: Arc<WebRtcLiveManager>,
     stop: Arc<Notify>,
     /// Freed when the session's entry is removed.
-    _slot: crate::streaming::live::slots::WebRtcSlot,
+    _slot: crate::util::slots::UserSlot,
 }
 
 /// The WHEP sessions of this zm-api process.
@@ -92,9 +93,12 @@ impl WhepSessions {
             .as_ref()
             .ok_or_else(|| WhepError::Unavailable("Live streaming not configured".into()))?;
         let limit = state.config.streaming.webrtc.max_connections as usize;
-        let slot = state.webrtc_slots.try_acquire(limit).ok_or_else(|| {
-            WhepError::Unavailable(format!("WebRTC session limit ({limit}) reached"))
-        })?;
+        let slot = state
+            .webrtc_slots
+            .try_acquire(limit, uid, per_user_share(limit))
+            .ok_or_else(|| {
+                WhepError::Unavailable(format!("WebRTC session limit ({limit}) reached"))
+            })?;
         if !router.is_available(monitor_id) {
             return Err(WhepError::NotFound(format!(
                 "No stream for monitor {monitor_id}"

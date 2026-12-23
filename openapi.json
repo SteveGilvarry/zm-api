@@ -788,6 +788,16 @@
               }
             }
           },
+          "403": {
+            "description": "ZoneMinder's stock admin password, from another machine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -11677,6 +11687,16 @@
               }
             }
           },
+          "403": {
+            "description": "No Control access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Monitor not found",
             "content": {
@@ -11941,6 +11961,16 @@
           },
           "400": {
             "description": "The target can't perform it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No Control access",
             "content": {
               "application/json": {
                 "schema": {
@@ -13375,7 +13405,7 @@
           "Live Streaming"
         ],
         "summary": "Take a snapshot now on a zm-next monitor",
-        "description": "Asks the monitor's zm-next worker to encode the current frame (its\n`store_snapshot` plugin) and returns the JPEG. Unlike `GET`, which decodes\nthe last cached keyframe here, this is a fresh frame from the pipeline, and\nthe file is also kept wherever the plugin's `root` points. The worker's\nreport comes back in `X-Snapshot-*` headers.",
+        "description": "Asks the monitor's zm-next worker to encode the current frame (its\n`store_snapshot` plugin) and returns the JPEG. Unlike `GET`, which decodes\nthe last cached keyframe here, this is a fresh frame from the pipeline.\nNothing is kept on the server. The worker's report comes back in\n`X-Snapshot-*` headers.",
         "operationId": "takeMonitorSnapshot",
         "parameters": [
           {
@@ -19665,6 +19695,16 @@
           "204": {
             "description": "Deleted snapshot"
           },
+          "403": {
+            "description": "It has events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -19719,6 +19759,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SnapshotResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "It has events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
                 }
               }
             }
@@ -21652,6 +21702,16 @@
           "204": {
             "description": "Deleted tag"
           },
+          "403": {
+            "description": "The tag is on events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -21706,6 +21766,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The tag is on events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
                 }
               }
             }
@@ -27799,7 +27869,7 @@
               "string",
               "null"
             ],
-            "description": "Comma-separated monitor ids to notify for; empty or absent for all."
+            "description": "Comma-separated monitor ids to notify for; empty or absent for all\nthe caller can see."
           },
           "platform": {
             "$ref": "#/components/schemas/PushPlatform"
@@ -28405,7 +28475,7 @@
         "allOf": [
           {
             "$ref": "#/components/schemas/UserPermissionsInput",
-            "description": "Per-feature permission levels. Omitted features default to `View`."
+            "description": "Per-feature permission levels. Omitted features default to `View`,\nexcept `system`, which defaults to `None`."
           },
           {
             "type": "object",
@@ -40655,6 +40725,14 @@
           "uid"
         ],
         "properties": {
+          "auth_time": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the user last gave their password (unix seconds). A refreshed\ntoken carries the time of the login it descends from. Absent from\ntokens issued before this field existed."
+          },
           "exp": {
             "type": "integer",
             "format": "int64"

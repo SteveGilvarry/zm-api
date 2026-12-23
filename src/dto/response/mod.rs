@@ -21,7 +21,7 @@ pub mod manufacturers;
 pub mod media_jobs;
 pub mod media_links;
 pub mod models;
-mod monitor;
+pub(crate) mod monitor;
 pub mod monitor_actions;
 pub mod monitor_ondemand;
 pub mod monitor_pipeline;

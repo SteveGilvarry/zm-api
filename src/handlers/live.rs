@@ -771,9 +771,12 @@ pub async fn webrtc_websocket_handler(
     // A slot of `max_connections`, shared with WHEP, held until the session
     // ends.
     let limit = state.config.streaming.webrtc.max_connections as usize;
-    let slot = state.webrtc_slots.try_acquire(limit).ok_or_else(|| {
-        AppError::ServiceUnavailableError(format!("WebRTC session limit ({limit}) reached"))
-    })?;
+    let slot = state
+        .webrtc_slots
+        .try_acquire(limit, viewer.uid, crate::util::slots::per_user_share(limit))
+        .ok_or_else(|| {
+            AppError::ServiceUnavailableError(format!("WebRTC session limit ({limit}) reached"))
+        })?;
 
     // Honor the operator's configured STUN/TURN servers instead of the
     // hardcoded Google STUN defaults (REVIEW_FIXES_PLAN §2.2).
@@ -1447,9 +1450,9 @@ pub async fn get_monitor_snapshot(
 ///
 /// Asks the monitor's zm-next worker to encode the current frame (its
 /// `store_snapshot` plugin) and returns the JPEG. Unlike `GET`, which decodes
-/// the last cached keyframe here, this is a fresh frame from the pipeline, and
-/// the file is also kept wherever the plugin's `root` points. The worker's
-/// report comes back in `X-Snapshot-*` headers.
+/// the last cached keyframe here, this is a fresh frame from the pipeline.
+/// Nothing is kept on the server. The worker's report comes back in
+/// `X-Snapshot-*` headers.
 #[utoipa::path(
     post,
     path = "/api/v3/monitors/{monitor_id}/snapshot",
@@ -1484,9 +1487,6 @@ pub async fn take_monitor_snapshot(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "image/jpeg")
         .header(header::CACHE_CONTROL, "no-cache, no-store");
-    if let Ok(v) = header::HeaderValue::from_str(&snap.path) {
-        builder = builder.header("X-Snapshot-Path", v);
-    }
     for (name, value) in [
         ("X-Snapshot-Width", snap.width.map(i64::from)),
         ("X-Snapshot-Height", snap.height.map(i64::from)),

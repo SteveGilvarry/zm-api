@@ -73,6 +73,27 @@ const FORBIDDEN_CFG_KEYS: &[&str] = &[
 const DECLARED_CFG_KEYS: &[(&str, &str)] =
     &[("output_webhook", "url"), ("output_mqtt", "username")];
 
+/// The keys a node may have: the ones zm-core documents for a stored graph.
+/// zm-core reads others too, and acts on them: `path` names the library to load.
+const NODE_KEYS: &[&str] = &["id", "kind", "cfg", "config", "children", "queue_depth"];
+
+/// `(kind, key)` settings naming a file or directory on this server, which the
+/// server chooses: a library to load, or where images are written. Whoever may
+/// edit a graph may not choose either.
+const SERVER_PATH_KEYS: &[(&str, &str)] = &[
+    ("decode_detect", "decode_path"),
+    ("store_snapshot", "root"),
+    ("motion_pixel_diff", "plate_dir"),
+];
+
+/// `(kind, key)` settings naming a host the worker connects to. One on this
+/// server or the LAN is normal, a cloud metadata service never is.
+const DESTINATION_HOST_KEYS: &[(&str, &str)] = &[
+    ("output_webhook", "url"),
+    ("llm_event_review", "server_url"),
+    ("output_mqtt", "host"),
+];
+
 /// Validate a stored processing-graph document. Returns a human-readable reason
 /// on the first problem found.
 pub fn validate_graph(doc: &Value) -> Result<(), String> {
@@ -87,6 +108,46 @@ pub fn validate_graph(doc: &Value) -> Result<(), String> {
         validate_node(node)?;
     }
     Ok(())
+}
+
+/// Ready a stored graph for composing: settings go under `cfg`, where the
+/// values zm-api adds go too, and [`SERVER_PATH_KEYS`] come out. A graph saved
+/// before those were refused then runs with the server's own paths, instead of
+/// failing validation and losing the rest of its settings.
+pub fn prepare_stored(doc: &mut Value) {
+    fn walk(node: &mut Value) {
+        let kind = node
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if let Some(obj) = node.as_object_mut() {
+            // With both, validation refuses the node.
+            if !obj.contains_key("cfg") {
+                if let Some(config) = obj.remove("config") {
+                    obj.insert("cfg".to_string(), config);
+                }
+            }
+        }
+        if let Some(cfg) = node.get_mut("cfg").and_then(Value::as_object_mut) {
+            cfg.retain(|key, _| !SERVER_PATH_KEYS.contains(&(kind.as_str(), key.as_str())));
+        }
+        if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+            children.iter_mut().for_each(walk);
+        }
+    }
+    if let Some(plugins) = doc.get_mut("plugins").and_then(Value::as_array_mut) {
+        plugins.iter_mut().for_each(walk);
+    }
+}
+
+/// Whether `v` is, or holds at any depth, a `$secret` reference.
+fn holds_reference(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => map.contains_key("$secret") || map.values().any(holds_reference),
+        Value::Array(items) => items.iter().any(holds_reference),
+        _ => false,
+    }
 }
 
 fn validate_node(node: &Value) -> Result<(), String> {
@@ -110,28 +171,56 @@ fn validate_node(node: &Value) -> Result<(), String> {
         return Err(format!("unknown plugin kind `{kind}`"));
     }
 
+    if let Some(key) = obj.keys().find(|k| !NODE_KEYS.contains(&k.as_str())) {
+        return Err(format!("`{kind}` node may not have `{key}`"));
+    }
+    // zm-core and zm-api would each have to pick one; they needn't agree.
+    if obj.contains_key("cfg") && obj.contains_key("config") {
+        return Err(format!("`{kind}` node: give cfg or config, not both"));
+    }
+
     // Reject capture/secret keys in either `cfg` or `config`.
     if let Some(cfg) = obj.get("cfg").or_else(|| obj.get("config")) {
-        if let Some(cfg_obj) = cfg.as_object() {
-            for (key, value) in cfg_obj {
-                if super::secrets::is_secret_key(kind, key) {
-                    // A literal is moved into the secret store on save; a
-                    // reference keeps the stored value.
-                    if !value.is_string() && super::secrets::reference_name(value).is_none() {
-                        return Err(format!(
-                            "`{kind}` `{key}` must be a string or a {{\"$secret\": \"<name>\"}} reference"
-                        ));
-                    }
-                    continue;
-                }
-                if DECLARED_CFG_KEYS.contains(&(kind, key.as_str())) {
-                    continue;
-                }
-                if FORBIDDEN_CFG_KEYS.contains(&key.as_str()) {
+        let cfg_obj = cfg
+            .as_object()
+            .ok_or_else(|| format!("`{kind}` cfg must be an object"))?;
+        for (key, value) in cfg_obj {
+            if super::secrets::is_secret_key(kind, key) {
+                // A literal is moved into the secret store on save; a
+                // reference keeps the stored value.
+                if !value.is_string() && super::secrets::reference_name(value).is_none() {
                     return Err(format!(
-                        "`{kind}` cfg may not contain `{key}` — capture/credentials are injected at spawn, never stored"
+                        "`{kind}` `{key}` must be a string or a {{\"$secret\": \"<name>\"}} reference"
                     ));
                 }
+                continue;
+            }
+            if holds_reference(value) {
+                return Err(format!(
+                    "`{kind}` `{key}` is not a secret and may not hold a $secret reference"
+                ));
+            }
+            if SERVER_PATH_KEYS.contains(&(kind, key.as_str())) {
+                return Err(format!(
+                    "`{kind}` cfg may not contain `{key}`: the server sets it"
+                ));
+            }
+            if DESTINATION_HOST_KEYS.contains(&(kind, key.as_str()))
+                && value
+                    .as_str()
+                    .is_some_and(crate::util::net_guard::names_metadata_service)
+            {
+                return Err(format!(
+                    "`{kind}` `{key}` must not point at a cloud metadata service"
+                ));
+            }
+            if DECLARED_CFG_KEYS.contains(&(kind, key.as_str())) {
+                continue;
+            }
+            if FORBIDDEN_CFG_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "`{kind}` cfg may not contain `{key}` — capture/credentials are injected at spawn, never stored"
+                ));
             }
         }
     }
@@ -306,6 +395,88 @@ mod tests {
         let ok =
             json!({ "plugins": [ { "kind": "store_snapshot", "cfg": { "interval_sec": 5 } } ] });
         assert!(validate_graph(&ok).is_ok());
+    }
+
+    fn one(node: Value) -> Result<(), String> {
+        validate_graph(&json!({ "plugins": [
+            { "kind": "decode_detect", "children": [node] }
+        ] }))
+    }
+
+    /// zm-core loads the library a node's `path` names.
+    #[test]
+    fn rejects_node_keys_zm_core_acts_on_but_zm_api_does_not_know() {
+        for key in ["path", "worker_stream", "allow_unmasked_live", "typo"] {
+            let err = one(json!({ "kind": "hello", key: "/tmp/evil.so" })).unwrap_err();
+            assert!(err.contains(key), "{err}");
+        }
+        assert!(one(json!({
+            "id": "a", "kind": "hello", "cfg": {}, "queue_depth": 4, "children": []
+        }))
+        .is_ok());
+    }
+
+    /// zm-core reads `config` first and this check read `cfg` first, so a node
+    /// with both was checked on one and run on the other.
+    #[test]
+    fn rejects_a_node_with_both_cfg_and_config() {
+        let err = one(json!({
+            "kind": "detect_onnx", "cfg": {}, "config": { "infer_endpoint": "/tmp/x.sock" }
+        }))
+        .unwrap_err();
+        assert!(err.contains("not both"), "{err}");
+        assert!(one(json!({ "kind": "detect_onnx", "config": { "url": "x" } })).is_err());
+        assert!(one(json!({ "kind": "detect_onnx", "cfg": "x" })).is_err());
+    }
+
+    #[test]
+    fn rejects_paths_the_server_chooses() {
+        for (kind, key) in SERVER_PATH_KEYS {
+            let err = one(json!({ "kind": kind, "cfg": { *key: "/srv/x" } })).unwrap_err();
+            assert!(err.contains(key), "{err}");
+        }
+    }
+
+    /// A graph saved before those keys were refused still runs, without them.
+    #[test]
+    fn dropping_server_paths_makes_an_old_graph_valid() {
+        let mut g = json!({ "plugins": [ { "kind": "decode_detect",
+            "cfg": { "decode_path": "/tmp/evil.so", "conf_threshold": 0.4 },
+            "children": [ { "kind": "store_snapshot", "config": { "root": "/etc" } } ] } ] });
+        assert!(validate_graph(&g).is_err());
+        prepare_stored(&mut g);
+        assert!(validate_graph(&g).is_ok());
+        assert_eq!(g["plugins"][0]["cfg"], json!({ "conf_threshold": 0.4 }));
+        // `config` is where zm-core would look first, past what we add to `cfg`.
+        assert_eq!(
+            g["plugins"][0]["children"][0],
+            json!({ "kind": "store_snapshot", "cfg": {} })
+        );
+    }
+
+    /// The value is put wherever the reference sits, so one under any other key
+    /// would copy a secret into a setting that isn't treated as one.
+    #[test]
+    fn rejects_secret_references_outside_secret_keys() {
+        let secret = json!({ "$secret": "notify.auth_header" });
+        assert!(one(json!({ "kind": "output_mqtt", "cfg": { "base_topic": secret } })).is_err());
+        assert!(one(json!({ "kind": "zones", "cfg": { "zones": [{ "name": secret }] } })).is_err());
+        assert!(one(json!({ "kind": "output_webhook", "cfg": { "auth_header": secret } })).is_ok());
+    }
+
+    #[test]
+    fn rejects_metadata_services_as_a_destination() {
+        for (kind, key) in [
+            ("output_webhook", "url"),
+            ("llm_event_review", "server_url"),
+            ("output_mqtt", "host"),
+        ] {
+            let bad = json!({ "kind": kind, "cfg": { key: "http://169.254.169.254/latest" } });
+            assert!(one(bad).unwrap_err().contains(key));
+            // A model or broker on this host is normal.
+            let ok = json!({ "kind": kind, "cfg": { key: "http://127.0.0.1:8000/v1" } });
+            assert!(one(ok).is_ok());
+        }
     }
 
     #[test]
