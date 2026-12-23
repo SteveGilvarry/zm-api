@@ -358,6 +358,12 @@ fn tcp_channel(transport: &str) -> Option<u8> {
     })
 }
 
+/// A step back this large is a new clock: zmc's starts again at zero when the
+/// camera reconnects. Frames sent out of display order step back by less.
+const CLOCK_RESTART_US: i64 = 1_000_000;
+/// The gap between the last frame of the old clock and the first of the new.
+const RESUME_GAP_US: i64 = 40_000;
+
 #[allow(clippy::too_many_arguments)]
 async fn stream<B: Backend>(
     backend: B,
@@ -371,10 +377,17 @@ async fn stream<B: Backend>(
     tx: mpsc::Sender<Vec<u8>>,
     closed: Arc<Notify>,
 ) {
-    let first_us = media.keyframe_us;
+    let joined_us = media.keyframe_us;
+    let mut first_us = joined_us;
+    let mut last_us = joined_us;
     // Send a whole access unit, or `false` when the client is gone or too
     // slow (the rest of the frame is dropped).
     let mut send = |au: &[u8], ts_us: i64| -> Result<(), bool> {
+        // Carry on from the last frame when the source's clock restarts.
+        if ts_us < last_us - CLOCK_RESTART_US {
+            first_us = ts_us - (last_us - first_us) - RESUME_GAP_US;
+        }
+        last_us = ts_us;
         let ts = rtp_timestamp(base_rtp, first_us, ts_us);
         for pkt in packetizer.packetize(au, ts) {
             match tx.try_send(interleave(channel, &pkt)) {
@@ -388,6 +401,10 @@ async fn stream<B: Backend>(
 
     let mut assembler = AccessUnitAssembler::new();
     let mut need_keyframe = false;
+    // `packets` was subscribed before the keyframe was read. The first viewer
+    // of a stream waits for that keyframe, so the queue starts with the frames
+    // that came before it, and the keyframe itself.
+    let mut catching_up = !media.keyframe.is_empty();
     if !media.keyframe.is_empty() {
         if let Err(true) = send(&media.keyframe, media.keyframe_us) {
             return;
@@ -402,6 +419,14 @@ async fn stream<B: Backend>(
             pkt = media.packets.recv() => match pkt {
                 Ok(pkt) => {
                     let Some(au) = assembler.push(&pkt) else { continue };
+                    // An earlier keyframe means the clock restarted: play it.
+                    if catching_up
+                        && (au.timestamp_us == joined_us
+                            || (au.timestamp_us < joined_us && !au.is_keyframe))
+                    {
+                        continue;
+                    }
+                    catching_up = false;
                     if need_keyframe && !au.is_keyframe {
                         continue;
                     }

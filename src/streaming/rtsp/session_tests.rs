@@ -307,6 +307,115 @@ async fn a_connection_stays_on_its_monitor_and_tcp_only() {
     assert!(text.contains("interleaved=2-3"), "{text}");
 }
 
+/// The RTP timestamp of each frame `stream` sends a viewer who joined on the
+/// keyframe at `keyframe_us`. `true` marks a keyframe. The last frame only
+/// completes the one before it.
+async fn sent_timestamps(keyframe_us: i64, frames: &[(i64, bool)]) -> Vec<u32> {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let nals = nal_units(H264);
+    let idr = *nals.iter().find(|n| is_key(VideoCodec::H264, n)).unwrap();
+    let delta = *nals.iter().find(|n| n[0] & 0x1F == 1).unwrap();
+    let (live, packets) = broadcast::channel(16);
+    for &(timestamp_us, is_keyframe) in frames {
+        live.send(VideoPacket {
+            monitor_id: 1,
+            timestamp_us,
+            data: annexb(if is_keyframe { idr } else { delta }),
+            is_keyframe,
+            codec: VideoCodec::H264,
+        })
+        .unwrap();
+    }
+    drop(live);
+    let media = Media {
+        codec: VideoCodec::H264,
+        keyframe: fake.keyframe(),
+        keyframe_us,
+        packets,
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    stream(
+        fake,
+        "good".into(),
+        1,
+        crate::util::time::unix_now() + 3600,
+        Packetizer::new(VideoCodec::H264, 1, 0),
+        media,
+        0,
+        0,
+        tx,
+        Arc::new(Notify::new()),
+    )
+    .await;
+    let mut sent = Vec::new();
+    while let Ok(pkt) = rx.try_recv() {
+        let rtp = &pkt[4..];
+        // The marker bit is on a frame's last packet.
+        if rtp[1] & 0x80 != 0 {
+            sent.push(u32::from_be_bytes(rtp[4..8].try_into().unwrap()));
+        }
+    }
+    sent
+}
+
+/// The first viewer of a stream waits for its first keyframe, and the frames
+/// that arrive during the wait queue up. They belong before the keyframe, so
+/// the viewer must not get them after it.
+#[tokio::test]
+async fn frames_older_than_the_first_keyframe_are_not_sent() {
+    let sent = sent_timestamps(
+        300_000,
+        &[
+            (100_000, false),
+            (200_000, false),
+            (300_000, true),
+            (400_000, false),
+            (500_000, false),
+            (600_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 9_000, 18_000]);
+}
+
+/// zmc's clock starts again at zero when the camera reconnects. A viewer who
+/// joined an hour in must not get one timestamp for the next hour.
+#[tokio::test]
+async fn timestamps_keep_advancing_when_the_camera_reconnects() {
+    let hour = 3_600_000_000;
+    let sent = sent_timestamps(
+        hour,
+        &[
+            (hour, true),
+            (hour + 100_000, false),
+            (0, true),
+            (100_000, false),
+            (200_000, false),
+            (300_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 9_000, 12_600, 21_600, 30_600]);
+}
+
+/// Frames that arrive out of display order (B-frames) are not a new clock.
+#[tokio::test]
+async fn reordered_frames_keep_their_own_timestamps() {
+    let sent = sent_timestamps(
+        0,
+        &[
+            (0, true),
+            (300_000, false),
+            (100_000, false),
+            (200_000, false),
+            (400_000, false),
+            (500_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 27_000, 9_000, 18_000, 36_000]);
+}
+
 #[tokio::test]
 async fn a_revoked_link_ends_the_stream() {
     let mut fake = Fake::new(VideoCodec::H264, H264);
