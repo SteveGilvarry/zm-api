@@ -26,24 +26,26 @@ pub fn generate_tokens_issued_at(
     user_id: u32,
     perms: UserPermissions,
 ) -> AppResult<TokenResponse> {
-    let access_token = UserClaims::issued_at(
-        iat,
-        EXPIRE_BEARER_TOKEN_SECS,
-        username.clone(),
-        user_id,
-        perms,
-        TokenType::Access,
-    )
-    .encode(&ACCESS_TOKEN_ENCODE_KEY)?;
-    let refresh_token = UserClaims::issued_at(
-        iat,
-        EXPIRE_REFRESH_TOKEN_SECS,
-        username,
-        user_id,
-        perms,
-        TokenType::Refresh,
-    )
-    .encode(&REFRESH_TOKEN_ENCODE_KEY)?;
+    generate_tokens_for_session(iat, iat, username, user_id, perms)
+}
+
+/// [`generate_tokens_issued_at`] for a session whose login was at
+/// `auth_time`.
+pub fn generate_tokens_for_session(
+    iat: i64,
+    auth_time: i64,
+    username: String,
+    user_id: u32,
+    perms: UserPermissions,
+) -> AppResult<TokenResponse> {
+    let claims = |ttl, typ| UserClaims {
+        auth_time: Some(auth_time),
+        ..UserClaims::issued_at(iat, ttl, username.clone(), user_id, perms, typ)
+    };
+    let access_token =
+        claims(EXPIRE_BEARER_TOKEN_SECS, TokenType::Access).encode(&ACCESS_TOKEN_ENCODE_KEY)?;
+    let refresh_token =
+        claims(EXPIRE_REFRESH_TOKEN_SECS, TokenType::Refresh).encode(&REFRESH_TOKEN_ENCODE_KEY)?;
     Ok(TokenResponse::new(
         access_token,
         refresh_token,

@@ -1,18 +1,18 @@
 //! Handlers for the `Snapshots` table.
 //!
-//! Unlike events and frames, `Snapshots` carries no `monitor_id` column —
-//! snapshots associate with monitors only transitively via the
-//! `Snapshots_Events` link table. Per-monitor `MonitorScope` enforcement
-//! therefore lives entirely in `snapshots_events`, not here. The snapshot
-//! body itself (name / description / created_by) has no monitor identity
-//! to gate on.
+//! `Snapshots` has no `monitor_id` column: a snapshot belongs to monitors
+//! through the events linked to it in `Snapshots_Events`. A caller limited to
+//! some monitors doesn't see a snapshot whose events are all on others, and
+//! can't change one that has any such event. A snapshot with no events is
+//! visible to everybody with Snapshots access.
 
 use crate::dto::request::snapshots::{CreateSnapshotRequest, UpdateSnapshotRequest};
 use crate::dto::response::snapshots::PaginatedSnapshotsResponse;
 use crate::dto::response::SnapshotResponse;
 use crate::dto::PaginationParams;
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
+use crate::service::monitor_acl::MonitorScope;
 use crate::service::snapshots::Caller;
 use crate::util::authz::{Feature, Level};
 use crate::util::claim::UserClaims;
@@ -46,9 +46,10 @@ fn caller(claims: &UserClaims) -> Caller {
 )]
 pub async fn list_snapshots(
     State(state): State<AppState>,
+    scope: MonitorScope,
     Query(params): Query<PaginationParams>,
 ) -> AppResult<Json<PaginatedSnapshotsResponse>> {
-    let result = crate::service::snapshots::list_paginated(&state, &params).await?;
+    let result = crate::service::snapshots::list_paginated(&state, &params, &scope).await?;
     Ok(Json(PaginatedSnapshotsResponse::from(result)))
 }
 
@@ -66,8 +67,9 @@ pub async fn list_snapshots(
 pub async fn get_snapshot(
     Path(id): Path<u32>,
     State(state): State<AppState>,
+    scope: MonitorScope,
 ) -> AppResult<Json<SnapshotResponse>> {
-    let item = crate::service::snapshots::get_by_id(&state, id).await?;
+    let item = crate::service::snapshots::get_by_id(&state, id, &scope).await?;
     Ok(Json(item))
 }
 
@@ -101,18 +103,19 @@ pub async fn create_snapshot(
     path = "/api/v3/snapshots/{id}",
     params(("id" = u32, Path, description = "Snapshot ID")),
     request_body = UpdateSnapshotRequest,
-    responses((status = 200, description = "Updated snapshot", body = SnapshotResponse)),
+    responses((status = 200, description = "Updated snapshot", body = SnapshotResponse), (status = 403, description = "It has events the caller can't see", body = AppResponseError)),
     tag = "Snapshots",
     security(("jwt" = []))
 )]
 pub async fn update_snapshot(
     Path(id): Path<u32>,
     State(state): State<AppState>,
+    scope: MonitorScope,
     Extension(claims): Extension<UserClaims>,
     Json(req): Json<UpdateSnapshotRequest>,
 ) -> AppResult<Json<SnapshotResponse>> {
     req.validate().map_err(AppError::InvalidInputError)?;
-    let item = crate::service::snapshots::update(&state, caller(&claims), id, req).await?;
+    let item = crate::service::snapshots::update(&state, caller(&claims), id, req, &scope).await?;
     Ok(Json(item))
 }
 
@@ -124,14 +127,15 @@ pub async fn update_snapshot(
     delete,
     path = "/api/v3/snapshots/{id}",
     params(("id" = u32, Path, description = "Snapshot ID")),
-    responses((status = 204, description = "Deleted snapshot")),
+    responses((status = 204, description = "Deleted snapshot"), (status = 403, description = "It has events the caller can't see", body = AppResponseError)),
     tag = "Snapshots",
     security(("jwt" = []))
 )]
 pub async fn delete_snapshot(
     Path(id): Path<u32>,
     State(state): State<AppState>,
+    scope: MonitorScope,
 ) -> AppResult<axum::http::StatusCode> {
-    crate::service::snapshots::delete(&state, id).await?;
+    crate::service::snapshots::delete(&state, id, &scope).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

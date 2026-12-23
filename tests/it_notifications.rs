@@ -10,7 +10,15 @@ use axum::http::{Method, StatusCode};
 use common::fixtures::{insert_user_with_id, RowGuard};
 use common::harness::{token_for, TestApp};
 use serde_json::json;
-use zm_api::util::authz::UserPermissions;
+use zm_api::util::authz::{Level, UserPermissions};
+
+/// Sees every monitor.
+fn viewer() -> UserPermissions {
+    UserPermissions {
+        monitors: Level::View,
+        ..Default::default()
+    }
+}
 
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
@@ -26,10 +34,7 @@ async fn users_manage_their_own_push_tokens() {
     }
     // The foreign key cascades: deleting the users drops their rows.
     let (_a, _b) = (RowGuard::user(alice), RowGuard::user(bob));
-    let (ta, tb) = (
-        token_for(alice, UserPermissions::default()),
-        token_for(bob, UserPermissions::default()),
-    );
+    let (ta, tb) = (token_for(alice, viewer()), token_for(bob, viewer()));
     let token = format!("fcm-{alice}");
 
     let r = app

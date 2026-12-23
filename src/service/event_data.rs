@@ -53,9 +53,17 @@ pub async fn get_by_id(
 
 pub async fn create(
     state: &AppState,
-    req: CreateEventDataRequest,
+    mut req: CreateEventDataRequest,
     scope: &MonitorScope,
 ) -> AppResult<EventDataResponse> {
+    // The event says which monitor its data belongs to. Taking the request's
+    // word would let a monitor of the caller's own open any event.
+    if let Some(event_id) = req.event_id {
+        let event = repo::events::find_by_id(state, event_id)
+            .await?
+            .ok_or_else(|| event_data_not_found(event_id))?;
+        req.monitor_id = Some(event.monitor_id);
+    }
     if !scope.allows_opt(req.monitor_id, Level::Edit) {
         return Err(event_data_not_found(0));
     }

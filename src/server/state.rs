@@ -62,7 +62,7 @@ pub struct AppState {
     pub media_job_store: crate::service::media_job_store::SharedJobStore,
     /// Live WebRTC session slots, shared by WebSocket signalling and WHEP
     /// (`streaming.webrtc.max_connections`).
-    pub webrtc_slots: Arc<crate::streaming::live::slots::WebRtcSlots>,
+    pub webrtc_slots: Arc<crate::util::slots::UserSlots>,
     /// This host's server id as ZoneMinder's own daemons and web UI work it
     /// out (`ZM_SERVER_ID`, else `ZM_SERVER_NAME` or `ZM_SERVER_HOST` looked
     /// up in `Servers`): which monitors this host's zmdc.pl runs. `None`
@@ -320,31 +320,35 @@ impl AppState {
         ));
         tracing::info!("PTZ manager initialized");
 
-        // Hydrate the in-memory token-revocation floors from
-        // Users.TokenMinExpiry so logout/password-change revocations survive
-        // restarts. Non-fatal: on failure the floors rebuild as revocations
-        // happen, and refresh tokens are still DB-checked.
+        // Hydrate the in-memory token revocations from the Users table so
+        // that logouts, password changes and disabled accounts survive
+        // restarts, then follow the table. Non-fatal: a failed read is tried
+        // again shortly, and refresh tokens are still DB-checked.
         let revocations = Arc::new(crate::util::revocation::TokenRevocations::default());
-        match crate::repo::users::find_all(db.as_ref()).await {
-            Ok(users) => {
-                for u in &users {
-                    if u.token_min_expiry > 0 {
-                        revocations.revoke(u.id, u.token_min_expiry as i64);
-                    }
-                }
-                // Off the startup path: the check costs a bcrypt verify.
-                tokio::spawn(async move {
-                    if crate::service::auth::stock_admin_login_works(&users).await {
-                        tracing::warn!(
-                            "the `admin` account still has ZoneMinder's default password \
-                             (`admin`), and this API accepts logins from the network. \
-                             Change it: PUT /api/v3/me/password."
-                        );
-                    }
-                });
-            }
-            Err(e) => tracing::warn!("failed to hydrate token revocations from Users: {e}"),
+        if let Err(e) = crate::service::auth::read_accounts(db.as_ref(), &revocations).await {
+            tracing::warn!("failed to hydrate token revocations from Users: {e}");
         }
+        crate::service::auth::follow_accounts(db.clone(), revocations.clone());
+        // Off the startup path: the check costs a bcrypt verify.
+        let users_db = db.clone();
+        let allowed = config.server.allow_stock_password;
+        tokio::spawn(async move {
+            let users = match crate::repo::users::find_all(users_db.as_ref()).await {
+                Ok(users) => users,
+                Err(e) => return tracing::warn!("couldn't check for the default password: {e}"),
+            };
+            if crate::service::auth::stock_admin_login_works(&users).await {
+                let reach = if allowed {
+                    "server.allow_stock_password lets anyone on the network log in with it"
+                } else {
+                    "logins with it are refused from other machines"
+                };
+                tracing::warn!(
+                    "the `admin` account still has ZoneMinder's default password (`admin`); \
+                     {reach}. Change it: PUT /api/v3/me/password."
+                );
+            }
+        });
 
         let cluster = Arc::new(crate::cluster::Cluster::new(
             this_server.zoneminder_id,
@@ -352,10 +356,6 @@ impl AppState {
             config.server.port,
             config.server.serves_tls(),
         ));
-        // Another server may have handled a logout: follow the floors it wrote.
-        if cluster.relays() {
-            crate::cluster::sync_revocations(db.clone(), revocations.clone());
-        }
         Ok(Self {
             config: Arc::new(config),
             db,

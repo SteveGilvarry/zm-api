@@ -118,7 +118,8 @@ async fn ensure_target_allowed(service_url: &str) -> OnvifResult<Option<reqwest:
     use crate::util::net_guard::{check_and_resolve, own_addresses, Checked};
     match check_and_resolve(service_url, &own_addresses()).await {
         Err(ip) => Err(OnvifError::Refused(format!(
-            "{service_url} reaches {ip}, which is this server or a cloud metadata address"
+            "{} reaches {ip}, which is this server or a cloud metadata address",
+            crate::dto::response::monitor::hide_url_password(service_url)
         ))),
         Ok(Checked::Literal) => Ok(None),
         Ok(Checked::Name(name, addrs)) if addrs.is_empty() => {
@@ -375,12 +376,15 @@ mod tests {
             format!("http://localhost:{port}/onvif/event_service"),
             format!("http://[::ffff:127.0.0.1]:{port}/Subscription?Idx=1"),
             "http://169.254.169.254/latest/meta-data/".to_string(),
+            "http://admin:hunter2@127.0.0.1/onvif/event_service".to_string(),
         ] {
             let err = transport
                 .call(&url, "urn:x", "<x/>", None, Duration::from_secs(2))
                 .await
                 .unwrap_err();
             assert!(matches!(err, OnvifError::Refused(_)), "{url}: {err:?}");
+            // The refusal is shown to whoever asked.
+            assert!(!err.to_string().contains("hunter2"), "{err}");
         }
         let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
         assert!(accepted.is_err(), "a request reached the listener");

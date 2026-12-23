@@ -40,6 +40,25 @@ Content-Type: application/json
 { "token": "<refresh_token>" }
 ```
 
+Each refresh returns a new pair, so a client that keeps refreshing stays signed
+in, for up to **30 days** after the login. After that a refresh gets a 401 and
+the user signs in again. `server.session_max_days` changes the limit, and `0`
+removes it.
+
+## The default password
+
+ZoneMinder is installed with the login `admin` / `admin`. Until that password is
+changed, zm-api accepts it only from the server itself and answers 403 to anyone
+else. `server.allow_stock_password = true` turns the check off.
+
+zm-api tells a proxied request from a local one by the headers proxies add.
+Apache adds `X-Forwarded-For` by itself. nginx doesn't, so if nginx runs on the
+same host, set it:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
 ## Knowing when a token expires
 
 Don't decode the JWT client-side. `GET /api/v3/me` returns the user plus
@@ -64,6 +83,10 @@ Authorization: Bearer <access_token>
 This is a real server-side revocation, not a client-side token discard: it
 raises the user's `TokenMinExpiry` floor, so **every** outstanding token for
 that account stops working immediately, including ones issued to other devices.
+
+Disabling or deleting an account, or clearing its `APIEnabled`, does the same.
+When the change is made in ZoneMinder or straight in the database, zm-api picks
+it up within 10 seconds.
 
 ## Media URLs
 
@@ -93,7 +116,7 @@ user, with `Stream: View` (or `Events: View`) on the monitors it needs, so
 revoking one integration leaves the others alone.
 
 **The access token (`?token=<JWT>`).** Still accepted on media routes for
-existing clients. It is the full access token, able to do anything the user
+existing clients, on `GET` and `HEAD` requests only. It is the full access token, able to do anything the user
 can, and it puts that in a URL where it can land in proxy logs and browser
 history. Prefer the header wherever the client controls the request, and a
 signed link where it doesn't. A playlist fetched this way lists signed URIs,

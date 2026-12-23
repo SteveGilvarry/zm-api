@@ -25,6 +25,24 @@ fn file_value(v: &str, r#type: &str) -> String {
     v.to_string()
 }
 
+/// Whether an option's value is for System editors only: `Private` in the
+/// table, or a password by its type or name.
+///
+/// ZoneMinder marks only some of its passwords `Private`.
+pub fn is_secret(name: &str, r#type: &str, private: i8) -> bool {
+    const LAST_WORDS: [&str; 7] = [
+        "PASS",
+        "PASSWORD",
+        "SECRET",
+        "SECRETKEY",
+        "TOKEN",
+        "KEY",
+        "APIKEY",
+    ];
+    let last = name.rsplit('_').next().unwrap_or(name).to_ascii_uppercase();
+    private != 0 || r#type == "password" || LAST_WORDS.contains(&last.as_str())
+}
+
 fn to_response_with(
     m: &crate::entity::config::Model,
     files: &crate::configure::zmconf::ZmConfig,
@@ -38,7 +56,9 @@ fn to_response_with(
     let (value, source, source_file) = match from_file {
         // A secret set in a file never leaves the server, as ZoneMinder's
         // Options page shows it.
-        Some((path, _)) if m.private != 0 => (String::new(), "file", Some(path)),
+        Some((path, _)) if is_secret(&m.name, &m.r#type, m.private) => {
+            (String::new(), "file", Some(path))
+        }
         Some((path, v)) => (file_value(v, &m.r#type), "file", Some(path)),
         None => (m.value.clone(), "db", None),
     };

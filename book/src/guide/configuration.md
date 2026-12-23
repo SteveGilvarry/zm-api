@@ -36,6 +36,8 @@ Restart the service after editing.
 | `APP_DB__HOST` etc. | Only if the database isn't where `zm.conf` says |
 | `APP_DAEMON__ENABLED` | `false` = passive (install default), `true` = zm-api supervises the daemons. Prefer `zm-api-takeover` over setting this by hand |
 | `APP_SERVER__PORT` | Default 8080 |
+| `APP_SERVER__SESSION_MAX_DAYS` | Default 30. Days after a login that its tokens can be refreshed |
+| `APP_SERVER__ALLOW_STOCK_PASSWORD` | Default `false`: `admin` / `admin` works only from the server itself. See [Authentication](authentication.md#the-default-password) |
 | `RUST_LOG` | `info`, or per-module: `info,zm-api::streaming=debug` |
 | `APP_SERVER__MIDDLEWARE__TRUST_PROXY_HEADERS` | `true` only behind a trusted proxy |
 

@@ -11,12 +11,15 @@
 //! - Revocations are written to `Users.TokenMinExpiry` *and* recorded here.
 //! - The registry is hydrated from the DB at startup ([`AppState::new`]), so
 //!   revocations survive restarts.
+//! - Which accounts are enabled at all is re-read every few seconds
+//!   ([`crate::service::auth::follow_accounts`]), because ZoneMinder's own user
+//!   page, and another server of a cluster, change only the database row.
 //! - Refresh tokens are additionally checked against the DB row inside
 //!   [`crate::service::auth::refresh_token`], which loads the user anyway.
 //!
 //! [`AppState::new`]: crate::server::state::AppState::new
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 /// Per-user floor on JWT `iat` (unix seconds). Tokens issued strictly before
@@ -24,6 +27,14 @@ use std::sync::RwLock;
 #[derive(Debug, Default)]
 pub struct TokenRevocations {
     min_iat: RwLock<HashMap<u32, i64>>,
+    accounts: RwLock<Option<Accounts>>,
+}
+
+/// The accounts that may use the API, as the database had them at `as_of`.
+#[derive(Debug)]
+struct Accounts {
+    ids: HashSet<u32>,
+    as_of: i64,
 }
 
 impl TokenRevocations {
@@ -34,6 +45,25 @@ impl TokenRevocations {
         let entry = map.entry(uid).or_insert(min_iat);
         if *entry < min_iat {
             *entry = min_iat;
+        }
+    }
+
+    /// Record which accounts may use the API: the ids of every enabled one,
+    /// read from the database no earlier than `as_of` (unix seconds).
+    ///
+    /// An account that has dropped out since the last reading gets a floor
+    /// too, so the tokens it had stay dead if it is enabled again.
+    pub fn set_accounts(&self, ids: HashSet<u32>, as_of: i64) {
+        let before = self
+            .accounts
+            .write()
+            .expect("revocation lock poisoned")
+            .replace(Accounts {
+                ids: ids.clone(),
+                as_of,
+            });
+        for uid in before.iter().flat_map(|b| b.ids.difference(&ids)) {
+            self.revoke(*uid, as_of);
         }
     }
 
@@ -52,11 +82,15 @@ impl TokenRevocations {
     /// revocation stays valid, so a logout immediately followed by a fresh
     /// login never invalidates the new session.
     pub fn is_revoked(&self, uid: u32, iat: i64) -> bool {
-        self.min_iat
-            .read()
-            .expect("revocation lock poisoned")
-            .get(&uid)
-            .is_some_and(|min| iat < *min)
+        self.floor(uid).is_some_and(|min| iat < min)
+            || self
+                .accounts
+                .read()
+                .expect("revocation lock poisoned")
+                .as_ref()
+                // An account made since the reading isn't in it, but its
+                // tokens are newer too.
+                .is_some_and(|a| iat < a.as_of && !a.ids.contains(&uid))
     }
 }
 
@@ -80,6 +114,31 @@ mod tests {
         assert!(!r.is_revoked(1, 1_001));
         // Other users are untouched.
         assert!(!r.is_revoked(2, 999));
+    }
+
+    /// A deleted account has no row to hold a floor, and ZoneMinder's own user
+    /// editor doesn't raise one when it disables somebody.
+    #[test]
+    fn an_account_gone_from_the_database_is_revoked() {
+        let r = TokenRevocations::default();
+        r.set_accounts(HashSet::from([1, 2]), 1_000);
+        assert!(!r.is_revoked(1, 500));
+        r.set_accounts(HashSet::from([1]), 2_000);
+        assert!(!r.is_revoked(1, 500));
+        assert!(r.is_revoked(2, 500));
+        assert!(r.is_revoked(2, 1_999));
+        // Back again: enabled in the meantime.
+        r.set_accounts(HashSet::from([1, 2]), 3_000);
+        assert!(!r.is_revoked(2, 2_500));
+    }
+
+    /// An account made since the snapshot isn't in it. Its tokens are newer too.
+    #[test]
+    fn an_account_newer_than_the_snapshot_is_not_revoked() {
+        let r = TokenRevocations::default();
+        r.set_accounts(HashSet::from([1]), 1_000);
+        assert!(!r.is_revoked(9, 1_000));
+        assert!(!r.is_revoked(9, 1_005));
     }
 
     #[test]

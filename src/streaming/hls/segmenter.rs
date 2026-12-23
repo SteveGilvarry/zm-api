@@ -159,6 +159,10 @@ pub struct HlsSegmenter {
     /// One-shot warning latches for non-muxable audio
     warned_non_adts: bool,
     warned_late_audio: bool,
+    /// See [`limit_open_segment`](Self::limit_open_segment).
+    open_limit: Option<usize>,
+    /// Bytes collected since the last segment was finished.
+    open_bytes: usize,
 }
 
 impl HlsSegmenter {
@@ -188,6 +192,8 @@ impl HlsSegmenter {
             video_samples_seen: 0,
             warned_non_adts: false,
             warned_late_audio: false,
+            open_limit: None,
+            open_bytes: 0,
         }
     }
 
@@ -200,6 +206,35 @@ impl HlsSegmenter {
     /// Set the codec
     pub fn set_codec(&mut self, codec: VideoCodec) {
         self.codec = codec;
+    }
+
+    /// Hold at most `bytes` of an unfinished segment. A segment ends at a
+    /// keyframe, so a live source that never sends another would otherwise
+    /// fill the memory. What has been collected is dropped and collecting
+    /// starts again at the next keyframe.
+    pub fn limit_open_segment(&mut self, bytes: usize) {
+        self.open_limit = Some(bytes);
+    }
+
+    /// Count `len` more bytes towards the open segment. `false`, with the
+    /// segment dropped, when that passes the limit.
+    fn fits_open_segment(&mut self, len: usize) -> bool {
+        self.open_bytes += len;
+        if self.open_limit.is_none_or(|limit| self.open_bytes <= limit) {
+            return true;
+        }
+        warn!(
+            "Monitor {}: no keyframe in {} bytes of video; dropping the unfinished \
+             HLS segment",
+            self.monitor_id, self.open_bytes
+        );
+        self.current_segment_samples = Vec::new();
+        self.current_segment_audio = Vec::new();
+        self.pending_frame = None;
+        self.segment_start_time = None;
+        self.received_keyframe = false;
+        self.open_bytes = 0;
+        false
     }
 
     /// Declare that the source delivers audio. Must be called before the
@@ -295,6 +330,10 @@ impl HlsSegmenter {
                 // Same access unit (multi-slice frame) — keep accumulating.
                 self.pending_frame = Some(pending);
             }
+        }
+
+        if !self.fits_open_segment(nal_data.len()) {
+            return result;
         }
 
         // Add current NAL to pending frame
@@ -409,6 +448,9 @@ impl HlsSegmenter {
 
         // Strip the ADTS header — fMP4 carries raw AAC frames.
         let end = header.frame_len.min(data.len());
+        if !self.fits_open_segment(end) {
+            return;
+        }
         self.current_segment_audio.push(AudioSample {
             data: data[header.header_len..end].to_vec(),
             timestamp,
@@ -1313,6 +1355,7 @@ impl HlsSegmenter {
         }
 
         let start_time = self.segment_start_time?;
+        self.open_bytes = 0;
         let has_keyframe = self.current_segment_samples.iter().any(|s| s.is_keyframe);
 
         // Segment duration spans from this segment's start to the next segment's
@@ -2680,5 +2723,46 @@ mod audio_tests {
             .process_nal(&idr2, 100_000 + 11 * 300_000, true)
             .expect("segment");
         assert_eq!(count_pattern(&segment.data, b"traf"), 1);
+    }
+
+    /// A live source that stops sending keyframes never ends its segment.
+    #[test]
+    fn an_endless_segment_is_dropped() {
+        let nal = |idr: bool| {
+            let mut v = vec![0, 0, 0, 1, if idr { 0x65 } else { 0x41 }, 0x88];
+            v.resize(1000, 0xAB);
+            v
+        };
+        let held = |s: &HlsSegmenter| -> usize {
+            s.current_segment_samples
+                .iter()
+                .flat_map(|s| &s.nals)
+                .chain(s.pending_frame.iter().flat_map(|p| &p.nals))
+                .map(Vec::len)
+                .sum()
+        };
+        let mut seg = HlsSegmenter::new(1, Duration::from_secs(1));
+        seg.set_codec(VideoCodec::H264);
+        seg.limit_open_segment(10_000);
+        let mut ts = 0;
+        assert!(seg.process_nal(&nal(true), ts, true).is_none());
+        for _ in 0..100 {
+            ts += 40_000;
+            assert!(seg.process_nal(&nal(false), ts, false).is_none());
+            assert!(held(&seg) <= 10_000, "{}", held(&seg));
+        }
+        // Keyframes again: segments again, the first starting at one.
+        let mut out = Vec::new();
+        for i in 0..60 {
+            ts += 200_000;
+            out.extend(seg.process_nal(&nal(i % 5 == 0), ts, i % 5 == 0));
+        }
+        assert!(out.len() > 5, "{}", out.len());
+        assert!(out[0].is_keyframe);
+        assert!(
+            out[0].duration <= Duration::from_secs(2),
+            "{:?}",
+            out[0].duration
+        );
     }
 }

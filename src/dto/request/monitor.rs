@@ -59,6 +59,15 @@ pub fn is_safe_url_component(value: &str, _ctx: &()) -> garde::Result {
     Ok(())
 }
 
+/// A camera's host name or address, which zmc connects to as the server.
+pub fn is_safe_camera_host(value: &str, ctx: &()) -> garde::Result {
+    is_safe_url_component(value, ctx)?;
+    if crate::util::net_guard::names_metadata_service(value) {
+        return Err(garde::Error::new("must not name a cloud metadata service"));
+    }
+    Ok(())
+}
+
 // Stricter rules for fields that take a full URL (currently only `onvif_url`).
 // In addition to the component-level checks, restrict the scheme to the small
 // set that makes sense for a network camera, blocking SSRF gadgets like
@@ -322,7 +331,7 @@ pub struct CreateMonitorRequest {
 
     // DB column `Host` is varchar(64).
     #[garde(inner(length(max = 64)))]
-    #[garde(inner(custom(is_safe_url_component)))]
+    #[garde(inner(custom(is_safe_camera_host)))]
     pub host: Option<String>,
 
     // DB column `Port` is varchar(8).
@@ -984,7 +993,7 @@ pub struct UpdateMonitorRequest {
     pub method: Option<String>,
 
     #[garde(inner(length(max = 64)))]
-    #[garde(inner(custom(is_safe_url_component)))]
+    #[garde(inner(custom(is_safe_camera_host)))]
     pub host: Option<String>,
 
     #[garde(inner(length(max = 8)))]
@@ -1642,5 +1651,26 @@ mod alarm_request_tests {
     fn oversized_cause_or_text_is_still_refused() {
         assert!(on(&"a".repeat(1025), "x").validate().is_err());
         assert!(on("x", &"b".repeat(4097)).validate().is_err());
+    }
+
+    #[test]
+    fn a_monitors_host_cannot_be_a_metadata_service() {
+        let create = |host: &str| {
+            let body = serde_json::json!({ "host": host });
+            serde_json::from_value::<super::UpdateMonitorRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert!(create("192.168.1.10").is_ok());
+        assert!(create("cam.lan").is_ok());
+        assert!(create("").is_ok());
+        for host in [
+            "169.254.169.254",
+            "metadata.google.internal",
+            "a:b@169.254.169.254",
+        ] {
+            assert!(create(host).is_err(), "{host}");
+            assert!(super::is_safe_camera_host(host, &()).is_err(), "{host}");
+        }
     }
 }

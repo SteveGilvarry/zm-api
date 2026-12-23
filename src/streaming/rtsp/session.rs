@@ -69,6 +69,11 @@ pub trait Backend: Clone + Send + Sync + 'static {
     fn auth_deadline(&self) -> Duration {
         Duration::from_secs(15)
     }
+
+    /// How long a client may go without taking what it is sent.
+    fn write_timeout(&self) -> Duration {
+        Duration::from_secs(20)
+    }
 }
 
 /// How long a connection may sit idle before it plays.
@@ -94,16 +99,22 @@ where
     let mut rd = BufReader::new(rd);
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE);
     let closed = Arc::new(Notify::new());
+    let write_timeout = backend.write_timeout();
     let writer = tokio::spawn({
         let closed = closed.clone();
         async move {
             let mut wr = wr;
             while let Some(bytes) = rx.recv().await {
-                if wr.write_all(&bytes).await.is_err() {
-                    break;
+                // A client that has stopped reading would otherwise hold the
+                // connection for ever, with this end waiting to answer it.
+                match tokio::time::timeout(write_timeout, wr.write_all(&bytes)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => break,
                 }
             }
-            let _ = wr.shutdown().await;
+            // So a send that is waiting for room in the queue fails.
+            drop(rx);
+            let _ = tokio::time::timeout(write_timeout, wr.shutdown()).await;
             closed.notify_one();
         }
     });
@@ -113,15 +124,21 @@ where
     loop {
         let wait = if conn.playing.is_some() {
             Duration::from_secs(24 * 60 * 60)
-        } else if conn.bound.is_none() {
+        } else if let Some(bound) = &conn.bound {
+            // Keepalives don't hold a slot past the link's own end.
+            let left = bound.grant.exp - crate::util::time::unix_now();
+            if left <= 0 {
+                debug!("rtsp {peer}: the link expired");
+                break;
+            }
+            IDLE_TIMEOUT.min(Duration::from_secs(left as u64))
+        } else {
             let left = auth_by.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 debug!("rtsp {peer}: no working link in time");
                 break;
             }
             IDLE_TIMEOUT.min(left)
-        } else {
-            IDLE_TIMEOUT
         };
         let next = tokio::select! {
             r = tokio::time::timeout(wait, message::read(&mut rd)) => r,
@@ -231,7 +248,13 @@ impl<B: Backend> Conn<B> {
                 return Err(403);
             }
         }
-        match &target.token {
+        // A request without the link's token goes by the one the connection was
+        // bound with, checked again: it may have been revoked since.
+        let token = target
+            .token
+            .clone()
+            .or_else(|| self.bound.as_ref().map(|b| b.token.clone()));
+        match &token {
             Some(token) => match self.backend.authorize(token, target.monitor_id).await {
                 Ok(grant) => {
                     self.bound = Some(Bound {
@@ -250,7 +273,6 @@ impl<B: Backend> Conn<B> {
                     Err(code)
                 }
             },
-            None if self.bound.is_some() => Ok(target),
             None => Err(401),
         }
     }

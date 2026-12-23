@@ -33,6 +33,19 @@ pub struct ServerConfig {
     /// the site root.
     #[serde(default)]
     pub public_prefix: String,
+    /// How long after a login its tokens can go on being refreshed, in days.
+    /// After that the user signs in again. `0` means for ever.
+    #[serde(default = "default_session_max_days")]
+    pub session_max_days: u32,
+    /// Accept ZoneMinder's stock login, `admin` with the password `admin`,
+    /// from other machines. Off by default: everyone knows that password, so
+    /// until it is changed it only works from this host.
+    #[serde(default)]
+    pub allow_stock_password: bool,
+}
+
+fn default_session_max_days() -> u32 {
+    30
 }
 
 static PUBLIC_PREFIX: OnceLock<String> = OnceLock::new();
@@ -329,6 +342,8 @@ pub mod tests {
             allowed_origins: Vec::new(),
             middleware: MiddlewareConfig::default(),
             public_prefix: String::new(),
+            session_max_days: 30,
+            allow_stock_password: false,
         };
         assert_eq!(config.get_http_addr(), "http://127.0.0.1:1024");
     }
@@ -346,6 +361,8 @@ pub mod tests {
             allowed_origins: Vec::new(),
             middleware: MiddlewareConfig::default(),
             public_prefix: String::new(),
+            session_max_days: 30,
+            allow_stock_password: false,
         };
         assert!(!config.serves_tls());
         config.tls = Some(ServerTlsConfig {

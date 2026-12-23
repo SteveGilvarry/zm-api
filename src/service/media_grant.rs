@@ -137,7 +137,8 @@ pub async fn authorize(
 }
 
 /// Whether user `uid`, holding a credential issued at `iat`, may still view
-/// `monitor_id`'s media under `feature`: not revoked since `iat`, enabled,
+/// `monitor_id`'s media under `feature`: not revoked since `iat`, enabled
+/// (for the API too),
 /// `feature` View (their own level or their role's), and the monitor in their
 /// scope. Not found for a monitor they can't see.
 pub async fn check_viewer(
@@ -152,7 +153,7 @@ pub async fn check_viewer(
     }
     let user = crate::repo::users::find_by_id(state.db(), uid)
         .await?
-        .filter(|u| u.enabled != 0)
+        .filter(|u| u.enabled != 0 && u.api_enabled != 0)
         .ok_or_else(|| unauthorized("Signed URL has been revoked"))?;
     let perms = crate::util::authz::effective_permissions(state.db(), &user).await?;
     if perms.level(feature) < Level::View {

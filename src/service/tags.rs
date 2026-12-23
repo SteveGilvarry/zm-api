@@ -109,7 +109,26 @@ pub async fn create(state: &AppState, req: CreateTagRequest) -> AppResult<TagRes
     Ok(TagResponse::from(&model))
 }
 
-pub async fn update(state: &AppState, id: u64, req: UpdateTagRequest) -> AppResult<TagResponse> {
+/// A tag is shared by the events it is on, so changing it changes them all.
+/// Refuse a caller who can't see every one.
+async fn ensure_may_change(state: &AppState, id: u64, scope: &MonitorScope) -> AppResult<()> {
+    if let Some(visible) = scope.visible_ids(Level::View) {
+        if repo::tags::is_on_event_outside(state.db(), id, &visible).await? {
+            return Err(AppError::PermissionDeniedError(
+                "this tag is also on events of monitors you can't see".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub async fn update(
+    state: &AppState,
+    id: u64,
+    req: UpdateTagRequest,
+    scope: &MonitorScope,
+) -> AppResult<TagResponse> {
+    ensure_may_change(state, id, scope).await?;
     let updated = repo::tags::update(state.db(), id, &req).await?;
     let updated = updated.ok_or_else(|| {
         AppError::NotFoundError(Resource {
@@ -120,7 +139,8 @@ pub async fn update(state: &AppState, id: u64, req: UpdateTagRequest) -> AppResu
     Ok(TagResponse::from(&updated))
 }
 
-pub async fn delete(state: &AppState, id: u64) -> AppResult<()> {
+pub async fn delete(state: &AppState, id: u64, scope: &MonitorScope) -> AppResult<()> {
+    ensure_may_change(state, id, scope).await?;
     let ok = repo::tags::delete_by_id(state.db(), id).await?;
     if ok {
         Ok(())

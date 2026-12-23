@@ -7,21 +7,35 @@ pub async fn find_all(db: &DatabaseConnection) -> AppResult<Vec<UserModel>> {
     Ok(Users::find().all(db).await?)
 }
 
-/// Every user's token-revocation floor (`TokenMinExpiry`), for the users who
-/// have one.
-pub async fn token_floors(db: &DatabaseConnection) -> AppResult<Vec<(u32, i64)>> {
+/// What decides whether an account's tokens are good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Account {
+    pub id: u32,
+    /// `TokenMinExpiry`: tokens issued before this are revoked.
+    pub token_floor: i64,
+    /// `Enabled` and `APIEnabled` both.
+    pub enabled: bool,
+}
+
+/// Every user's [`Account`].
+pub async fn accounts(db: &DatabaseConnection) -> AppResult<Vec<Account>> {
     use crate::entity::users::Column;
-    let rows: Vec<(u32, u64)> = Users::find()
+    let rows: Vec<(u32, u64, u8, u8)> = Users::find()
         .select_only()
         .column(Column::Id)
         .column(Column::TokenMinExpiry)
-        .filter(Column::TokenMinExpiry.gt(0))
+        .column(Column::Enabled)
+        .column(Column::ApiEnabled)
         .into_tuple()
         .all(db)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, floor)| (id, floor as i64))
+        .map(|(id, floor, enabled, api_enabled)| Account {
+            id,
+            token_floor: floor as i64,
+            enabled: enabled != 0 && api_enabled != 0,
+        })
         .collect())
 }
 
@@ -75,6 +89,7 @@ pub async fn update(
     let Some(model) = find_by_id(db, id).await? else {
         return Ok(None);
     };
+    let token_floor = model.token_min_expiry;
     let mut active: crate::entity::users::ActiveModel = model.into();
 
     if let Some(e) = &req.email {
@@ -105,7 +120,10 @@ pub async fn update(
         active.max_bandwidth = Set(Some(mb.clone()));
     }
     if let Some(t) = req.token_min_expiry {
-        active.token_min_expiry = Set(t);
+        // A lockout set in the future can be lifted, but only as far as now:
+        // any lower would bring revoked tokens back to life.
+        let now = crate::util::time::unix_now() as u64 + 1;
+        active.token_min_expiry = Set(Ord::max(t, Ord::min(token_floor, now)));
     }
     if let Some(role) = req.role_id {
         active.role_id = Set(role);
@@ -158,7 +176,8 @@ pub async fn create(
         phone: Set(req.phone.clone().unwrap_or_default()),
         language: Set(req.language.clone()),
         enabled: Set(req.enabled.unwrap_or(1)),
-        // Omitted permissions default to View (the previous behaviour).
+        // Omitted permissions default to View, except System, which reads the
+        // server's configuration and logs and has to be asked for.
         stream: Set(p.stream_level()?.unwrap_or(E::Stream::View)),
         events: Set(p.events_level()?.unwrap_or(E::Events::View)),
         control: Set(p.control_level()?.unwrap_or(E::Control::View)),
@@ -166,7 +185,7 @@ pub async fn create(
         groups: Set(p.groups_level()?.unwrap_or(E::Groups::View)),
         devices: Set(p.devices_level()?.unwrap_or(E::Devices::View)),
         snapshots: Set(p.snapshots_level()?.unwrap_or(E::Snapshots::View)),
-        system: Set(p.system_level()?.unwrap_or(E::System::View)),
+        system: Set(p.system_level()?.unwrap_or(E::System::None)),
         max_bandwidth: Set(req.max_bandwidth.clone()),
         token_min_expiry: Set(0),
         api_enabled: Set(req.api_enabled.unwrap_or(1)),

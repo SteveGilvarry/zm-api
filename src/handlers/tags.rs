@@ -6,7 +6,7 @@ use crate::dto::response::events_tags::TagDetailResponse;
 use crate::dto::response::tags::PaginatedTagsResponse;
 use crate::dto::response::TagResponse;
 use crate::dto::PaginationParams;
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
 use garde::Validate;
@@ -98,17 +98,18 @@ pub async fn create_tag(
     path = "/api/v3/tags/{id}",
     params(("id" = u64, Path, description = "Tag ID")),
     request_body = UpdateTagRequest,
-    responses((status = 200, description = "Updated tag", body = TagResponse)),
+    responses((status = 200, description = "Updated tag", body = TagResponse), (status = 403, description = "The tag is on events the caller can't see", body = AppResponseError)),
     tag = "Tags",
     security(("jwt" = []))
 )]
 pub async fn update_tag(
     Path(id): Path<u64>,
     State(state): State<AppState>,
+    scope: MonitorScope,
     Json(req): Json<UpdateTagRequest>,
 ) -> AppResult<Json<TagResponse>> {
     req.validate().map_err(AppError::InvalidInputError)?;
-    let item = crate::service::tags::update(&state, id, req).await?;
+    let item = crate::service::tags::update(&state, id, req, &scope).await?;
     Ok(Json(item))
 }
 
@@ -120,14 +121,15 @@ pub async fn update_tag(
     delete,
     path = "/api/v3/tags/{id}",
     params(("id" = u64, Path, description = "Tag ID")),
-    responses((status = 204, description = "Deleted tag")),
+    responses((status = 204, description = "Deleted tag"), (status = 403, description = "The tag is on events the caller can't see", body = AppResponseError)),
     tag = "Tags",
     security(("jwt" = []))
 )]
 pub async fn delete_tag(
     Path(id): Path<u64>,
     State(state): State<AppState>,
+    scope: MonitorScope,
 ) -> AppResult<axum::http::StatusCode> {
-    crate::service::tags::delete(&state, id).await?;
+    crate::service::tags::delete(&state, id, &scope).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

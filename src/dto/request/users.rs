@@ -220,7 +220,8 @@ pub struct CreateUserRequest {
     /// user's own.
     #[garde(skip)]
     pub role_id: Option<u32>,
-    /// Per-feature permission levels. Omitted features default to `View`.
+    /// Per-feature permission levels. Omitted features default to `View`,
+    /// except `system`, which defaults to `None`.
     #[serde(flatten)]
     #[garde(skip)]
     pub permissions: UserPermissionsInput,

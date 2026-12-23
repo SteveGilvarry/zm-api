@@ -8,6 +8,50 @@ recognisable path forward.
 
 ## [Unreleased]
 
+### Security
+- **Installing or upgrading the package could be turned against root.**
+  `setup-instance.sh` created keys and changed ownership as root inside
+  directories the service account can write to, so that account could plant a
+  link and take over a file of root's. Root now touches only the two top
+  directories, and the service account makes its own keys. A `ZM_PATH_SOCKS`
+  with shell characters in it is ignored.
+- **A zm-next pipeline could load any library on the server.** Someone allowed
+  to edit a monitor could name a plugin path or a `decode_path` in its pipeline
+  graph and run code as the service account. Both are refused, snapshots go
+  only under the events directory, and a stored secret can't be kept while its
+  destination is changed.
+- **The default `admin`/`admin` login works only from the server itself** until
+  the password is changed. Set `server.allow_stock_password` to accept it from
+  anywhere.
+- **Sessions end.** Tokens can be refreshed for 30 days after a login
+  (`server.session_max_days`), where before a stolen refresh token could be kept
+  alive for ever.
+- Disabling or deleting an account in ZoneMinder or the database now ends its
+  tokens and links within 10 seconds. Before, access tokens lasted until they
+  expired.
+- `?token=` is accepted on `GET` and `HEAD` only.
+- A login takes as long for an unknown user as for a known one, whatever bcrypt
+  cost the stored password has.
+- **Users limited to some monitors** could reach others through notifications,
+  event data, tags, snapshots and a monitor's file path. Those now follow the
+  same limits as the monitors themselves. Setting up a monitor action needs
+  `Control: View`.
+- Camera and server host names are checked, more cloud metadata addresses are
+  blocked, and passwords are masked in the monitor `host` field, ONVIF errors
+  and private config settings.
+- One slow or idle client can no longer hold an RTSP connection or an event
+  export open for ever, and one user can't take every WebRTC or export slot.
+  Live streams that never send a keyframe no longer use unlimited memory.
+- `/var/lib/zm-api` and `/var/log/zm-api` are closed to other accounts, the TLS
+  account keys are private, and the service no longer has `CAP_SYS_PTRACE`.
+- Published packages are built without a restored build cache.
+
+### Changed
+- A user created without a `system` level gets `None`.
+- `POST /api/v3/monitors/{id}/snapshot` no longer leaves the file on the server
+  or returns `X-Snapshot-Path`.
+- One user can run 2 event exports at once, out of 4 for the server.
+
 ## [3.0.0-alpha.1]
 
 First Rust release, replacing ZoneMinder's Perl/PHP/CGI API surface with a

@@ -2291,54 +2291,59 @@ impl DaemonManager {
             None => None,
         };
         let mut value = match stored {
-            Some(row) => match serde_json::from_str::<serde_json::Value>(&row.graph_json) {
-                Ok(graph) if crate::service::zmnext::graph::validate_graph(&graph).is_ok() => {
-                    // A worker that reads a plain pipeline gets the values in
-                    // place; a configure keeps the references.
-                    match self
-                        .graph_secrets(monitor_id, rt, graph, !configure_form)
-                        .await
-                    {
-                        Ok((graph, map)) => {
-                            graph_secrets = map;
-                            pipeline::compose_pipeline(
-                                monitor_id,
-                                &clean_url,
-                                &username,
-                                &password,
-                                &graph,
-                                &zone_specs,
-                                &rt.config.pipeline,
-                                mode,
-                                &events_root,
-                            )
-                            .unwrap_or_else(default)
-                        }
-                        Err(e) => {
-                            error!(
-                                "zm-next: monitor {monitor_id} stored pipeline graph needs \
+            Some(row) => {
+                match serde_json::from_str::<serde_json::Value>(&row.graph_json).map(|mut graph| {
+                    crate::service::zmnext::graph::prepare_stored(&mut graph);
+                    graph
+                }) {
+                    Ok(graph) if crate::service::zmnext::graph::validate_graph(&graph).is_ok() => {
+                        // A worker that reads a plain pipeline gets the values in
+                        // place; a configure keeps the references.
+                        match self
+                            .graph_secrets(monitor_id, rt, graph, !configure_form)
+                            .await
+                        {
+                            Ok((graph, map)) => {
+                                graph_secrets = map;
+                                pipeline::compose_pipeline(
+                                    monitor_id,
+                                    &clean_url,
+                                    &username,
+                                    &password,
+                                    &graph,
+                                    &zone_specs,
+                                    &rt.config.pipeline,
+                                    mode,
+                                    &events_root,
+                                )
+                                .unwrap_or_else(default)
+                            }
+                            Err(e) => {
+                                error!(
+                                    "zm-next: monitor {monitor_id} stored pipeline graph needs \
                                  secrets that can't be loaded ({e}); using the default \
                                  generated pipeline"
-                            );
-                            default()
+                                );
+                                default()
+                            }
                         }
                     }
-                }
-                Ok(_) => {
-                    warn!(
+                    Ok(_) => {
+                        warn!(
                         "zm-next: monitor {monitor_id} stored pipeline graph failed validation; \
                          using the default generated pipeline"
                     );
-                    default()
-                }
-                Err(e) => {
-                    warn!(
+                        default()
+                    }
+                    Err(e) => {
+                        warn!(
                         "zm-next: monitor {monitor_id} stored pipeline graph is not valid JSON \
                          ({e}); using the default generated pipeline"
                     );
-                    default()
+                        default()
+                    }
                 }
-            },
+            }
             None => default(),
         };
 
@@ -2349,6 +2354,7 @@ impl DaemonManager {
             u32::from(monitor.width),
             u32::from(monitor.height),
             &events_root.join("plates").join(monitor_id.to_string()),
+            &events_root.join("snapshots").join(monitor_id.to_string()),
         );
 
         // Shared inference (Phase 1): when enabled, route detection to the per-GPU

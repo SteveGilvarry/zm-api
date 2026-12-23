@@ -236,6 +236,7 @@ impl MonitorResponse {
             &mut self.path,
             &mut self.second_path,
             &mut self.control_address,
+            &mut self.host,
         ]
         .into_iter()
         .flatten()
@@ -444,6 +445,8 @@ mod tests {
         m.path = Some("rtsp://admin:hunter2@cam/1".into());
         m.second_path = Some("rtsp://admin:hunter2@cam/2".into());
         m.control_address = Some("admin:hunter2@cam".into());
+        // A Remote monitor's credentials go in front of its host.
+        m.host = Some("admin:hunter2@10.0.0.5".into());
         m.onvif_url = "http://admin:hunter2@cam/onvif/device_service".into();
         m.hide_credentials();
         let json = serde_json::to_string(&m).unwrap();
