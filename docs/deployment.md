@@ -175,9 +175,9 @@ lineage and uses SemVer pre-releases while it stabilises:
 
 `3.0.0-alpha.N` → `3.0.0-beta.N` → `3.0.0-rc.N` → `3.0.0`
 
-- **Source of truth:** `Cargo.toml` `version` (currently `3.0.0-alpha.1`).
-- **Cutting a release:** push a matching tag, e.g. `git tag v3.0.0-alpha.1 && git
-  push origin v3.0.0-alpha.1`. The `Release` workflow builds every package and,
+- **Source of truth:** `Cargo.toml` `version` (currently `3.0.0-alpha.2`).
+- **Cutting a release:** push a matching tag, e.g. `git tag v3.0.0-alpha.2 && git
+  push origin v3.0.0-alpha.2`. The `Release` workflow builds every package and,
   for tags, publishes a GitHub Release — automatically flagged **pre-release**
   when the tag contains a hyphen.
 - **Dry run without publishing:** trigger the workflow via *Actions → Release →
@@ -191,9 +191,9 @@ lineage and uses SemVer pre-releases while it stabilises:
   with `--source-ref` tells them apart from a release.
 - **Per-distro pre-release ordering** (so the eventual stable upgrades cleanly):
   - Debian: cargo-deb maps `-alpha.1` → `~alpha.1` automatically.
-  - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.1.alpha1%{?dist}` (set back to
+  - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.2.alpha2%{?dist}` (set back to
     `1%{?dist}` for stable).
-  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0~alpha1`, git tag in `_pkgtag`.
+  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0~alpha2`, git tag in `_pkgtag`.
 - **Bumping the version** touches four spots, kept in sync by hand: `Cargo.toml`,
   the spec `Version`/`Release` + changelog, and the PKGBUILD `pkgver`/`_pkgtag`.
 
