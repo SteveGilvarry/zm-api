@@ -36,8 +36,8 @@ daemons.
   `Monitors.CPUAffinity`, are not in the API yet.
 - There are no packages for RHEL, Rocky or Alma, and none for arm64 on Fedora
   or openSUSE (#317).
-- Packages are not signed. `SHA256SUMS` shows only that a download is complete
-  (#68).
+- There is no apt, dnf or zypper repository yet, so you download each new
+  version from the release page yourself (#68).
 - Live H.265 in Safari has not been checked.
 
 ### Added
@@ -379,6 +379,9 @@ daemons.
   code. `docs/` is now the contributor-facing plan tree only.
 - The OpenAPI spec is exported in CI and attached to each release, alongside a
   `SHA256SUMS` file covering every artifact.
+- **Signed release files.** The release workflow signs every package and
+  `SHA256SUMS`, and checks each signature before it publishes. Check a download
+  with `gh attestation verify`; the install guide has the command (#68).
 - Release notes are taken from this file's entry for the tag, falling back to
   GitHub's generated commit list only when there isn't one.
 - `scripts/check-version-consistency.sh`, run in CI before any package is built,

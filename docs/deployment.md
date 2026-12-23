@@ -181,8 +181,14 @@ lineage and uses SemVer pre-releases while it stabilises:
   for tags, publishes a GitHub Release — automatically flagged **pre-release**
   when the tag contains a hyphen.
 - **Dry run without publishing:** trigger the workflow via *Actions → Release →
-  Run workflow* (`workflow_dispatch`); it builds and uploads artifacts but does
-  not create a Release.
+  Run workflow* (`workflow_dispatch`); it builds, tests and signs the packages
+  but does not create a Release.
+- **Signing:** the `sign` job signs each release file with
+  [`actions/attest`](https://github.com/actions/attest). There is no private key
+  to look after: the signature records the workflow, commit and tag that built
+  the file. The job checks every signature, and nothing is published if one
+  fails. A dry run's files are signed too, but against the branch, so checking
+  with `--source-ref` tells them apart from a release.
 - **Per-distro pre-release ordering** (so the eventual stable upgrades cleanly):
   - Debian: cargo-deb maps `-alpha.1` → `~alpha.1` automatically.
   - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.1.alpha1%{?dist}` (set back to

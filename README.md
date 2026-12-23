@@ -36,6 +36,9 @@ package does not install on Ubuntu 24.04 or Debian 13. Raspberry Pi OS uses the
 Debian package of the same version. On any other release, build from source or
 ask for a target to be added.
 
+Release files are signed. To check one, see
+[Check the download](book/src/getting-started/install.md#check-the-download).
+
 **This alpha needs ZoneMinder 1.39.57 or newer**, which today means a development build
 ([zmrepo](https://zmrepo.zoneminder.com) has them). The stable 1.38 and 1.36 releases are
 too old: zm-api answers every API call with 503 on their databases and changes nothing.

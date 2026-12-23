@@ -39,6 +39,21 @@ the service runs as, generates this install's JWT signing keys into
 `/var/lib/zm-api/keys`, and registers the systemd unit. It does **not** start
 touching your cameras.
 
+### Check the download
+
+Release files are signed by the GitHub workflow that built them. The
+[GitHub CLI](https://cli.github.com) checks that a file is the one we published
+for that version:
+
+```bash
+gh attestation verify ./zm-api_*_debian-13_arm64.deb \
+  --repo ZoneMinder/zm-api --source-ref refs/tags/v3.0.0-alpha.1
+```
+
+It prints an error and exits non-zero if the file was changed or came from
+somewhere else. `SHA256SUMS` on the release page only tells you that the
+download is complete.
+
 ## The service account
 
 zm-api runs as the account ZoneMinder runs as. ZoneMinder has no account of its
