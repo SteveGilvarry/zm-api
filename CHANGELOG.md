@@ -38,8 +38,7 @@ daemons.
   or openSUSE (#317).
 - Packages are not signed. `SHA256SUMS` shows only that a download is complete
   (#68).
-- Live H.265 in Safari, and live audio in a browser with a real camera, have
-  not been checked.
+- Live H.265 in Safari has not been checked.
 
 ### Added
 - **REST API** under `/api/v3` for monitors, events, frames, zones, groups,
@@ -970,6 +969,8 @@ daemons.
   `ZM_PATH_MAP`) for each running `zmc` past its startup grace, and falls back
   to CPU time only when there is no segment to read — an unreadable segment is
   not treated as hung, so a wrong path cannot restart every camera each tick.
+  Only `zmc` and `zm-core` are judged. `zmfilter.pl`, `zmtelemetry.pl` and
+  `zmcontrol.pl` sleep between jobs, and the watchdog restarted them for it.
 - **The audit no longer closes or deletes a video-only event that zmc is still
   writing** (#124). Frame freshness (#96) is blind to an event that has no
   `Frames` rows at all, so such an event was deleted as empty, or closed as

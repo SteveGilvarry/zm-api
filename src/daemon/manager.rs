@@ -1860,31 +1860,26 @@ impl DaemonManager {
         self.check_for_hung_processes(max_delay).await
     }
 
-    /// Check for processes that appear to be hung: a `zmc` whose capture
-    /// heartbeat has gone stale, or any daemon whose CPU time has stopped
-    /// advancing when no heartbeat can be read for it.
+    /// Check for video daemons that appear to be hung: a `zmc` whose capture
+    /// heartbeat has gone stale, or one whose CPU time has stopped advancing
+    /// when no heartbeat can be read for it. Like `zmwatch.pl`, it leaves the
+    /// others alone: they sleep between jobs, so an idle one is healthy.
     async fn check_for_hung_processes(&self, max_delay: std::time::Duration) -> Vec<String> {
         let mut hung = Vec::new();
         let shm_dir = self.shm_dir();
         let mut processes = self.processes.write().await;
 
         for (id, process) in processes.iter_mut() {
+            if !is_video_daemon(id) {
+                continue;
+            }
+
             // Update activity tracking: the shared-memory heartbeat where
             // there is one, CPU time otherwise.
             let heartbeat = capture_heartbeat_age(process, &shm_dir, max_delay);
             process.set_heartbeat_age(heartbeat);
             if heartbeat.is_none() {
                 process.check_activity();
-            }
-
-            // The zm-infer daemon sleeps on GPU waits (blocking-sync) when idle, so
-            // its CPU time barely advances and appears_hung would false-positive.
-            // Its gray-hang liveness is instead enforced by the daemon's own
-            // watchdog (it exits when inference has been in flight for
-            // --watchdog-sec with none finishing), which check_daemons then
-            // restarts — so the CPU heuristic is skipped here.
-            if id.starts_with("zm-infer") {
-                continue;
             }
 
             // Check if process appears hung
@@ -3322,6 +3317,13 @@ fn parse_zm_bool(value: &str) -> bool {
     )
 }
 
+/// Whether the daemon reads a camera without pause, so that a spell with no
+/// CPU time means it is stuck. `zm-infer` works only when a frame arrives, and
+/// has a watchdog of its own.
+fn is_video_daemon(id: &str) -> bool {
+    id.starts_with("zmc ") || id.starts_with("zm-core ")
+}
+
 /// Read a `ZM_*` config key and interpret it as a boolean.
 ///
 /// Returns false on missing key, parse failure, or DB error — matching upstream
@@ -4557,6 +4559,32 @@ mod tests {
         );
         off.register_daemon(stale()).await;
         assert!(off.hung_candidates(max).await.is_empty());
+    }
+
+    /// `zmfilter.pl`, `zmtelemetry.pl` and an unused `zmcontrol.pl` sleep far
+    /// longer than the watchdog's limit, so idle CPU says nothing about them.
+    #[tokio::test]
+    async fn only_video_daemons_can_be_hung() {
+        let max = Duration::from_secs(30);
+        let manager = DaemonManager::new(DaemonConfig::default(), None);
+        for (id, monitor_id) in [
+            ("zmc -m 7", Some(7)),
+            ("zm-core --monitor-id 8", Some(8)),
+            ("zm-infer", None),
+            ("zmstats.pl", None),
+            ("zmtelemetry.pl", None),
+            ("zmfilter.pl --filter_id=1 --daemon", None),
+            ("zmcontrol.pl --id 72", Some(72)),
+        ] {
+            let command = id.split(' ').next().unwrap();
+            let mut p = ManagedProcess::new(id, id, command, vec![], true, monitor_id);
+            p.set_state(ProcessState::Running);
+            p.last_active_at = Some(std::time::Instant::now() - max - Duration::from_secs(1));
+            manager.register_daemon(p).await;
+        }
+        let mut hung = manager.hung_candidates(max).await;
+        hung.sort();
+        assert_eq!(hung, ["zm-core --monitor-id 8", "zmc -m 7"]);
     }
 
     /// A `zmc` is judged by the heartbeat in its shared memory when the
