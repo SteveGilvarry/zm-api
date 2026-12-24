@@ -92,9 +92,30 @@ it up within 10 seconds.
 
 `<img>` and `<video>` elements, and players such as FFmpeg, VLC and Home
 Assistant, cannot set headers, so media routes accept a credential in the URL
-too. There are two kinds.
+too. There are three kinds.
 
-**Signed links (preferred).** A signed link opens one monitor's live media or
+**Media token, for a web page.** One short-lived token covers every image, video
+and live stream on a page. Mint it with a header token and add it to each media
+URL as `st=`:
+
+```
+POST /api/v3/auth/media-token     {}
+# {"token":"1.u.3.…","expires_at":1760000900}
+
+<img src="/api/v3/events/42/thumbnail?st=1.u.3.…">
+```
+
+It lasts 15 minutes by default (`ttl_seconds`, 60 to 3600), so mint another
+before `expires_at`. It works on `<img>`, `<video>` and `<audio>` URLs,
+`EventSource`, the WebRTC WebSocket and downloads of generated videos. It can
+only read, and JSON routes such as `/monitors` refuse it. Every request is
+checked against what the user may see at that moment, and logging out ends it.
+
+A `<video>` keeps asking for more of the file as it plays, so a recording
+longer than the token needs a signed link instead. Event exports are a `POST`,
+so they still need the header.
+
+**Signed links, for one camera or recording.** A signed link opens one monitor's live media or
 one event's recording, read-only, and nothing else. Mint one with a header
 token:
 
@@ -119,7 +140,7 @@ revoking one integration leaves the others alone.
 existing clients, on `GET` and `HEAD` requests only. It is the full access token, able to do anything the user
 can, and it puts that in a URL where it can land in proxy logs and browser
 history. Prefer the header wherever the client controls the request, and a
-signed link where it doesn't. A playlist fetched this way lists signed URIs,
+media token or signed link where it doesn't. A playlist fetched this way lists signed URIs,
 not the token.
 
 Responses to signed requests are sent `Cache-Control: private` and

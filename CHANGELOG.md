@@ -8,6 +8,28 @@ recognisable path forward.
 
 ## [Unreleased]
 
+**Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2
+accepted 1.39.57. On anything older than 1.39.62 this version answers 503 and
+changes nothing.
+
+### Added
+- **Media tokens** (#304). `POST /api/v3/auth/media-token` returns a token that
+  lasts 15 minutes by default and goes in media URLs as `?st=`, so the access
+  token no longer has to. One token covers thumbnails, snapshots, video, live
+  streams, `EventSource` and the WebRTC WebSocket. It can only read, JSON routes
+  refuse it, and it ends when the user logs out. `?token=` still works for
+  existing clients.
+- Generated videos (`GET /api/v3/events/{id}/videos/{name}`) can be downloaded
+  with `?st=`.
+- `cpu_affinity` on monitors, which keeps a monitor's worker threads on its
+  capture CPU.
+- Reolink cameras that have no RTSP. A monitor's path can be a `neolink://` URL,
+  and in takeover mode zm-api runs `zmneolink.pl` when neolink is installed.
+  This has not been tried with a real camera.
+
+### Changed
+- The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+
 ## [3.0.0-alpha.2]
 
 **If you run 3.0.0-alpha.1, upgrade now.** This release fixes security problems

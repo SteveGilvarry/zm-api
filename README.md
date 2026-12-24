@@ -39,10 +39,9 @@ ask for a target to be added.
 Release files are signed. To check one, see
 [Check the download](book/src/getting-started/install.md#check-the-download).
 
-**This alpha needs ZoneMinder 1.39.57 or newer**, which today means a development build
+**This alpha needs ZoneMinder 1.39.62 or newer**, which today means a development build
 ([zmrepo](https://zmrepo.zoneminder.com) has them). The stable 1.38 and 1.36 releases are
 too old: zm-api answers every API call with 503 on their databases and changes nothing.
-Playing a camera's sub stream needs 1.39.60.
 
 **Already running ZoneMinder?** Back up its database, upgrade ZoneMinder itself, then
 install zm-api. It adopts the database on first start. Don't run `zm-api-db bridge` under a
@@ -194,6 +193,7 @@ order:
 | 30 | `zmtrigger.pl` | singleton |
 | 40 / 50 | `zmcontrol.pl` / `zmtrack.pl` | one per controllable / tracking monitor |
 | 70 – 90 | `zmstats.pl`, `zmtelemetry.pl`, `zmeventnotification.pl` | singleton |
+| 76 | `zmneolink.pl` | singleton, when neolink is installed at `ZM_PATH_NEOLINK` (Reolink cameras without RTSP) |
 
 `zmwatch.pl` has no entry — watching capture daemons and restarting them is the supervisor's
 own health-check loop.

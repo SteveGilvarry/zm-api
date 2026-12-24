@@ -107,7 +107,7 @@ jobs:
           ]'
           # Have never run green (#317). zm-api's package builds, but zmrepo
           # has no ZoneMinder for them that works: on 23 December 2026, EL9
-          # had 1.39.46 against the 1.39.57 zm-api needs, and EL10's needed a
+          # had 1.39.46 against the 1.39.62 zm-api needs, and EL10's needed a
           # zoneminder-httpd that is not there. They report their result
           # without failing the workflow.
           unproven='[

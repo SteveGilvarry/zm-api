@@ -111,8 +111,10 @@ Send `Authorization: Bearer <token>`. Access tokens last 10 minutes and refresh
 tokens 1 hour, signed with separate RSA key pairs — a leaked access key cannot
 mint refresh tokens.
 
-The one exception to the header rule is media: the snapshot route also accepts
-`?token=<JWT>`, because `<img>` and `<video>` elements cannot set headers.
+The one exception to the header rule is media, because `<img>` and `<video>`
+elements cannot set headers. Mint a short-lived media token with
+`POST /api/v3/auth/media-token` and add it to media URLs as `?st=`. See
+[Media URLs](authentication.md#media-urls).
 
 `GET /api/v3/server/health_check` and `GET /api/v3/host/getVersion` are public
 and unauthenticated — useful as proxy health checks.

@@ -72,7 +72,7 @@ command.
 ## Where to start
 
 If you have a running ZoneMinder and want zm-api alongside it, go to
-[Install](getting-started/install.html). You need ZoneMinder 1.39.57 or newer;
+[Install](getting-started/install.html). You need ZoneMinder 1.39.62 or newer;
 on an older one, start with
 [Upgrading an existing ZoneMinder](getting-started/upgrading.html).
 
