@@ -47,7 +47,7 @@ for that version:
 
 ```bash
 gh attestation verify ./zm-api_*_debian-13_arm64.deb \
-  --repo ZoneMinder/zm-api --source-ref refs/tags/v3.0.0-alpha.1
+  --repo ZoneMinder/zm-api --source-ref refs/tags/v3.0.0-alpha.2
 ```
 
 It prints an error and exits non-zero if the file was changed or came from

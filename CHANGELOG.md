@@ -8,6 +8,32 @@ recognisable path forward.
 
 ## [Unreleased]
 
+## [3.0.0-alpha.2]
+
+**If you run 3.0.0-alpha.1, upgrade now.** This release fixes security problems
+in it, two of them serious. On a server with zm-next, someone allowed to edit a
+monitor could run code as the service's account. That account could become root
+the next time the package was installed or upgraded.
+
+Installing for the first time? You need ZoneMinder 1.39.57 or newer. Read
+"Before you install" in the
+[alpha.1 notes](https://github.com/ZoneMinder/zm-api/releases/tag/v3.0.0-alpha.1)
+first, but install this version.
+
+### Upgrading from alpha.1
+- Install the new package over the old one. Your settings and signing keys are
+  kept, and the database does not change. The service restarts, so in takeover
+  mode the cameras stop recording for a few seconds.
+- **If the `admin` password is still `admin`**, you can log in only from the
+  server itself. Change the password there. A Docker container's host counts as
+  another machine.
+- **If a proxy on the same server** passes requests to zm-api, it must send
+  `X-Forwarded-For`. Without it every visitor counts as local.
+- **If you use zm-next**, update it too. zm-api refuses the dangerous pipelines
+  itself, and the new zm-next refuses them as well.
+- Everyone has to log in again at least every 30 days.
+- The known issues in the alpha.1 notes still apply.
+
 ### Security
 - **Installing or upgrading the package could be turned against root.**
   `setup-instance.sh` created keys and changed ownership as root inside
