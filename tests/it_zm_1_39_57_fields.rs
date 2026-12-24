@@ -1,8 +1,9 @@
-//! The columns ZoneMinder 1.39.45-57 added, through the API: monitors'
-//! go2rtc backchannel and ONVIF event tags, zones' object box, filters that
-//! tag their events, object-class aliases, and the wider user language.
+//! The columns ZoneMinder 1.39.45-62 added or widened, through the API:
+//! monitors' go2rtc backchannel, ONVIF event tags, CPU affinity and frame-rate
+//! limit, zones' object box, filters that tag their events, object-class
+//! aliases, and the wider user language.
 //!
-//! Requires the test database at 1.39.57:
+//! Requires the test database at 1.39.62:
 //!   APP_PROFILE=test-db cargo nextest run --test it_zm_1_39_57_fields --run-ignored all
 
 use crate::common;
@@ -47,6 +48,38 @@ async fn monitor_flags_round_trip() {
 
     let r = app
         .patch_json(&path, &token, &json!({ "onvif_event_tags": 2 }))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
+}
+
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn cpu_affinity_and_slow_frame_rates_round_trip() {
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+    let m = insert_monitor(&app.db, "Affinity").await.unwrap();
+    let _m = RowGuard::monitor(m.id);
+    let path = format!("/api/v3/monitors/{}", m.id);
+    let got: serde_json::Value = app.get(&path, &token).await.json();
+    let monitor = got.get("monitor").unwrap_or(&got);
+    assert_eq!(monitor["cpu_affinity"], 0, "off by default: {got}");
+
+    // One frame a minute was rounded to 0.02 before 1.39.58.
+    let r = app
+        .patch_json(
+            &path,
+            &token,
+            &json!({ "cpu_affinity": 1, "max_fps": 0.017 }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    let got: serde_json::Value = app.get(&path, &token).await.json();
+    let monitor = got.get("monitor").unwrap_or(&got);
+    assert_eq!(monitor["cpu_affinity"], 1);
+    assert_eq!(monitor["max_fps"], 0.017);
+
+    let r = app
+        .patch_json(&path, &token, &json!({ "cpu_affinity": 2 }))
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
 }

@@ -63,3 +63,24 @@ pub(super) async fn insert_control(
     )
     .await
 }
+
+/// Set each of `flags` to `value` on the control `name` speaking `protocol`.
+/// Both must match, so a row someone has pointed at another module is kept.
+pub(super) async fn set_control_flags(
+    m: &SchemaManager<'_>,
+    name: &str,
+    protocol: &str,
+    flags: &[&str],
+    value: i32,
+) -> Result<(), DbErr> {
+    exec_stmt(
+        m,
+        Query::update()
+            .table(t("Controls"))
+            .values(flags.iter().map(|flag| (c(flag), value.into())))
+            .and_where(Expr::col(c("Name")).eq(name))
+            .and_where(Expr::col(c("Protocol")).eq(protocol)),
+    )
+    .await?;
+    Ok(())
+}

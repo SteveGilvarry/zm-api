@@ -618,6 +618,7 @@ pub(crate) mod tests {
             stream_channel: StreamChannel::Restream,
             go2_rtc_enabled: 0,
             go2_rtc_disable_back_channel: 1,
+            cpu_affinity: 0,
             janus_enabled: 0,
             janus_audio_enabled: 0,
             janus_profile_override: String::new(),

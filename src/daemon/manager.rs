@@ -1372,6 +1372,15 @@ impl DaemonManager {
                     debug!("Skipping zm_rtsp_server: ZM_MIN_RTSP_PORT is not set");
                     continue;
                 }
+                // Optional: only with neolink installed and a ZoneMinder new
+                // enough (1.39.62) to have the script.
+                "zmneolink"
+                    if !gates.neolink
+                        || !self.config.resolve_daemon_path(daemon.command).exists() =>
+                {
+                    debug!("Skipping zmneolink.pl: no neolink at ZM_PATH_NEOLINK");
+                    continue;
+                }
                 _ => {}
             }
 
@@ -1427,6 +1436,7 @@ impl DaemonManager {
             zm_telemetry_data,
             zm_run_audit,
             zm_min_rtsp_port,
+            neolink_path,
         ) = tokio::join!(
             read_bool_config(db, "ZM_OPT_CONTROL"),
             read_bool_config(db, "ZM_OPT_TRIGGERS"),
@@ -1434,7 +1444,14 @@ impl DaemonManager {
             read_bool_config(db, "ZM_TELEMETRY_DATA"),
             read_bool_config(db, "ZM_RUN_AUDIT"),
             crate::repo::config::get_config_value(db, "ZM_MIN_RTSP_PORT"),
+            crate::repo::config::get_config_value(db, "ZM_PATH_NEOLINK"),
         );
+        // A value in zm.conf or conf.d wins over the database, as for zmpkg.pl.
+        let neolink_path = crate::configure::zmconf::ZmConfig::load()
+            .get("ZM_PATH_NEOLINK")
+            .map(str::to_string)
+            .or(neolink_path.ok().flatten());
+        let neolink = neolink_installed(neolink_path.as_deref());
         let zm_rtsp_server = rtsp_port_configured(zm_min_rtsp_port.ok().flatten().as_deref());
 
         let (server_zmstats, server_zmaudit, server_zmtrigger, server_zmeventnotification) =
@@ -1471,6 +1488,7 @@ impl DaemonManager {
             zm_telemetry_data,
             zm_run_audit,
             zm_rtsp_server,
+            neolink,
             server_zmstats,
             server_zmaudit,
             server_zmtrigger,
@@ -3070,6 +3088,7 @@ pub(crate) fn validate_daemon_spec(command: &str, args: &[String]) -> Result<(),
         | "zmtelemetry.pl"
         | "zmtrigger.pl"
         | "zmeventnotification.pl"
+        | "zmneolink.pl"
         | "zm_rtsp_server" => {
             if args.is_empty() {
                 Ok(())
@@ -3447,6 +3466,8 @@ struct StartupGates {
     zm_run_audit: bool,
     /// `ZM_MIN_RTSP_PORT` is set, so the RTSP restream server runs.
     zm_rtsp_server: bool,
+    /// neolink is installed, so `neolink://` cameras can be served.
+    neolink: bool,
     server_zmstats: bool,
     server_zmaudit: bool,
     server_zmtrigger: bool,
@@ -3460,6 +3481,21 @@ fn rtsp_port_configured(value: Option<&str>) -> bool {
         None | Some("") => false,
         Some(v) => v.parse::<u32>().map(|p| p != 0).unwrap_or(true),
     }
+}
+
+/// Whether neolink can be run, by the rule ZoneMinder's `neolink_binary` uses:
+/// an absolute path of plain characters to an executable file. With no setting
+/// at all, ZoneMinder looks where its packages expect it.
+fn neolink_installed(path: Option<&str>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = path.unwrap_or("/usr/bin/neolink");
+    let plain = path.starts_with('/')
+        && path.len() > 1
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '/' | '-'));
+    plain
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Extract monitor ID from daemon arguments.
@@ -3664,6 +3700,30 @@ mod stored_input_tests {
     fn a_device_that_breaks_out_of_its_quotes_is_refused() {
         let m = monitor("/dev/video0'; touch /tmp/pwned; '", None);
         assert!(unsafe_monitor_inputs(&m, None).is_err());
+    }
+
+    #[test]
+    fn a_neolink_camera_may_be_started() {
+        let m = monitor("", Some("neolink://10.0.0.5/main"));
+        assert!(unsafe_monitor_inputs(&m, None).is_ok());
+    }
+
+    #[test]
+    fn neolink_counts_as_installed_only_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("neolink");
+        std::fs::write(&bin, "").unwrap();
+        let mode = |m| std::fs::set_permissions(&bin, PermissionsExt::from_mode(m)).unwrap();
+        let path = bin.to_str().unwrap();
+        mode(0o644);
+        assert!(!neolink_installed(Some(path)));
+        mode(0o755);
+        assert!(neolink_installed(Some(path)));
+        // Turned off, not absolute, a directory, or with shell characters.
+        for bad in ["", "neolink", dir.path().to_str().unwrap(), "/bin/sh;id"] {
+            assert!(!neolink_installed(Some(bad)), "{bad}");
+        }
     }
 
     #[test]
@@ -3950,6 +4010,7 @@ mod tests {
         // zma no longer runs per monitor (#160).
         assert!(validate_daemon_spec("zma", &args(&["-m", "3"])).is_err());
         assert!(validate_daemon_spec("zm_rtsp_server", &[]).is_ok());
+        assert!(validate_daemon_spec("zmneolink.pl", &[]).is_ok());
         assert!(validate_daemon_spec("zm_rtsp_server", &args(&["-x"])).is_err());
         assert!(validate_daemon_spec("zmcontrol.pl", &args(&["--id", "3"])).is_ok());
         assert!(validate_daemon_spec("zmtrack.pl", &args(&["-m", "3"])).is_ok());
