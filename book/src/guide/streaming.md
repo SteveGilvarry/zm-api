@@ -157,8 +157,7 @@ ffplay -rtsp_transport tcp "rtsp://zm.example:8554/live/1?st=…"
 ## The camera's sub stream
 
 A grid of live tiles doesn't need every camera at full resolution. When a
-monitor has a **Source Second Path**, ZoneMinder (1.39.60 or later) relays
-that stream, usually the camera's low-resolution sub stream, and zm-api can
+monitor has a **Source Second Path**, ZoneMinder relays that stream, usually the camera's low-resolution sub stream, and zm-api can
 serve it in place of the main stream. Nothing is transcoded. Ask for it with
 `?stream=secondary`:
 
@@ -196,8 +195,8 @@ GET    /api/v3/live/sources
 GET    /api/v3/monitors/{monitor_id}/snapshot
 ```
 
-The snapshot route accepts a signed link's `?st=` or `?token=<JWT>`, because
-`<img>` cannot set headers.
+`<img>` cannot set headers, so the snapshot route also takes a
+[media token](authentication.md#media-urls) or a signed link as `?st=`.
 
 ## Still images are rotated for you
 

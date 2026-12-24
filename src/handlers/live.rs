@@ -1547,7 +1547,8 @@ pub async fn describe_monitor(
 /// that, each event is named by what changed (`hello`, `worker_state`,
 /// `stream_auth_failed`, `worker_degraded`, `connection_failed`,
 /// `connection_restored`, `capture_failed`, `capture_resumed`, `disconnected`)
-/// and carries a `StatusChange`. Accepts `?token=` for `EventSource`.
+/// and carries a `StatusChange`. Accepts a media token (`?st=`) or `?token=`
+/// for `EventSource`.
 #[utoipa::path(
     get,
     path = "/api/v3/monitors/{monitor_id}/events",
@@ -1692,8 +1693,8 @@ fn status_changes(
 /// reports them, so over a low-latency view (WebRTC) the boxes sit on the
 /// picture, and over HLS they run ahead of it by the player's delay.
 ///
-/// Only monitors run by a zm-next worker report boxes. Accepts `?token=` for
-/// `EventSource`. A `lagged` event means the client fell behind and missed
+/// Only monitors run by a zm-next worker report boxes. Accepts a media token (`?st=`)
+/// or `?token=` for `EventSource`. A `lagged` event means the client fell behind and missed
 /// some.
 #[utoipa::path(
     get,

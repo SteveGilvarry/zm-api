@@ -61,6 +61,11 @@ mod zm_1_39_54;
 mod zm_1_39_55;
 mod zm_1_39_56;
 mod zm_1_39_57;
+mod zm_1_39_58;
+mod zm_1_39_59;
+mod zm_1_39_60;
+mod zm_1_39_61;
+mod zm_1_39_62;
 mod zm_1_39_8;
 mod zm_1_39_9;
 
@@ -72,7 +77,7 @@ pub const VERSIONS: &[&str] = &[
     "1.39.30", "1.39.31", "1.39.32", "1.39.33", "1.39.34", "1.39.35", "1.39.36", "1.39.37",
     "1.39.38", "1.39.39", "1.39.40", "1.39.41", "1.39.42", "1.39.43", "1.39.44", "1.39.45",
     "1.39.46", "1.39.49", "1.39.51", "1.39.52", "1.39.53", "1.39.54", "1.39.55", "1.39.56",
-    "1.39.57",
+    "1.39.57", "1.39.58", "1.39.59", "1.39.60", "1.39.61", "1.39.62",
 ];
 
 /// Migration name for a version: `1.39.2` → `zm_1_39_2` (the module file stem,
@@ -140,6 +145,11 @@ pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(zm_1_39_55::Migration),
         Box::new(zm_1_39_56::Migration),
         Box::new(zm_1_39_57::Migration),
+        Box::new(zm_1_39_58::Migration),
+        Box::new(zm_1_39_59::Migration),
+        Box::new(zm_1_39_60::Migration),
+        Box::new(zm_1_39_61::Migration),
+        Box::new(zm_1_39_62::Migration),
     ]
 }
 

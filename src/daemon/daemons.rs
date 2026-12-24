@@ -122,6 +122,16 @@ pub const ZM_DAEMONS: &[DaemonDefinition] = &[
         priority: 75,
     },
     DaemonDefinition {
+        name: "zmneolink",
+        command: "zmneolink.pl",
+        default_args: &[],
+        description: "Neolink daemon - serves Baichuan-only Reolink cameras as RTSP",
+        auto_restart: true,
+        singleton: true,
+        requires_db: true,
+        priority: 76,
+    },
+    DaemonDefinition {
         name: "zmc",
         command: "zmc",
         default_args: &[],

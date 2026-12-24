@@ -74,6 +74,9 @@ pub struct MonitorResponse {
     pub default_player: Option<String>,
     pub go2rtc_enabled: i8,
     pub go2rtc_disable_back_channel: i8,
+    /// Worker threads are pinned to the CPUs that share a cache with the
+    /// capture thread.
+    pub cpu_affinity: i8,
     /// Stream source channel. Replaces the old `RTSP2WebStream` column, which
     /// ZoneMinder renamed to `StreamChannel` in 1.37.79.
     pub stream_channel: String,
@@ -321,6 +324,7 @@ impl From<monitors::Model> for MonitorResponse {
             default_player: model.default_player,
             go2rtc_enabled: model.go2_rtc_enabled,
             go2rtc_disable_back_channel: model.go2_rtc_disable_back_channel,
+            cpu_affinity: model.cpu_affinity,
             stream_channel: enum_str(&model.stream_channel),
             save_jpe_gs: model.save_jpe_gs,
             video_writer: model.video_writer,

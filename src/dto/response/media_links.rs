@@ -33,3 +33,13 @@ pub struct RtspLinkResponse {
     /// Unix time the link stops working.
     pub expires_at: i64,
 }
+
+/// A short-lived, read-only token for media URLs.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct MediaTokenResponse {
+    /// Add it to a media URL as `st=<token>`.
+    #[schema(example = "1.u.3.1760000000.1760000900.Q2…")]
+    pub token: String,
+    /// Unix time the token stops working. Mint another before then.
+    pub expires_at: i64,
+}

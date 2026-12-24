@@ -1,6 +1,6 @@
 # Upgrading an existing ZoneMinder
 
-zm-api needs the database of ZoneMinder 1.39.57 or newer. Until it has one it
+zm-api needs the database of ZoneMinder 1.39.62 or newer. Until it has one it
 answers every API call with 503, says why in the journal, and leaves
 ZoneMinder's tables and daemons alone.
 
@@ -12,7 +12,7 @@ Back up first:
 mysqldump --single-transaction --routines --triggers zm > zm-backup.sql
 ```
 
-Then upgrade ZoneMinder itself to 1.39.57 or newer. That is a development
+Then upgrade ZoneMinder itself to 1.39.62 or newer. That is a development
 build for now: Debian and Ubuntu packages are at
 [zmrepo](https://zmrepo.zoneminder.com). ZoneMinder upgrades its own database.
 Restart zm-api afterwards, and it adopts the database as it is:

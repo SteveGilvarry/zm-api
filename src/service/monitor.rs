@@ -374,6 +374,7 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
         stream_channel: req.stream_channel.map_or(NotSet, Set),
         go2_rtc_enabled: req.go2rtc_enabled.map_or(NotSet, Set),
         go2_rtc_disable_back_channel: req.go2rtc_disable_back_channel.map_or(NotSet, Set),
+        cpu_affinity: req.cpu_affinity.map_or(NotSet, Set),
         // Not on the request DTO; the DB default applies.
         output_codec_name: NotSet,
         encoder_hw_accel_name: req.encoder_hw_accel_name.map_or(NotSet, |v| Set(Some(v))),
@@ -504,6 +505,9 @@ pub async fn update(
     }
     if let Some(v) = req.go2rtc_disable_back_channel {
         monitor.go2_rtc_disable_back_channel = Set(v);
+    }
+    if let Some(v) = req.cpu_affinity {
+        monitor.cpu_affinity = Set(v);
     }
     if let Some(v) = req.wall_clock_timestamps {
         monitor.wall_clock_timestamps = Set(v);

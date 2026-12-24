@@ -709,7 +709,7 @@ pub async fn get_event_stream_media(
     ),
     tag = "Events Playback",
     summary = "Get recorded event video metadata.",
-    description = "- Requires a valid JWT (header or `?token=`).",
+    description = "- Requires a valid JWT (header or `?token=`), or a media token or signed link as `?st=`.",
     security(("jwt" = []))
 )]
 pub async fn get_event_info(

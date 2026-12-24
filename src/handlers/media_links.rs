@@ -7,6 +7,9 @@
 //! is stored; revoke a link by raising its user's revocation floor (log the
 //! user out everywhere, change its password or disable it), which is why an
 //! integration is best given its own user.
+//!
+//! A web page showing many cameras and events gets a media token instead: one
+//! `st` value for all of its `<img>` and `<video>` URLs, for minutes (#304).
 
 use std::time::Duration;
 
@@ -15,14 +18,14 @@ use axum::http::{header::HOST, HeaderMap};
 use axum::{Extension, Json};
 use garde::Validate;
 
-use crate::dto::request::CreateMediaLinkRequest;
-use crate::dto::response::{MediaLinkResponse, RtspLinkResponse};
+use crate::dto::request::{CreateMediaLinkRequest, CreateMediaTokenRequest};
+use crate::dto::response::{MediaLinkResponse, MediaTokenResponse, RtspLinkResponse};
 use crate::error::{AppError, AppResponseError, AppResult, Resource, ResourceType};
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
 use crate::util::authz::Level;
 use crate::util::claim::UserClaims;
-use crate::util::media_url::{self, MediaResource, LINK_DEFAULT_TTL};
+use crate::util::media_url::{self, MediaResource, LINK_DEFAULT_TTL, MEDIA_TOKEN_DEFAULT_TTL};
 
 fn link(
     resource: MediaResource,
@@ -46,6 +49,48 @@ fn link(
         token,
         expires_at,
     })
+}
+
+/// Mint a short-lived token for media URLs
+///
+/// For a web page, whose `<img>`, `<video>`, `<audio>`, `EventSource` and
+/// WebSocket requests can't send a header. Add it to their URLs as
+/// `st=<token>`, instead of putting the access token there as `token=`.
+///
+/// It opens the media the caller may see (thumbnails, snapshots, frames, event
+/// video, live streams, alarm sounds) and nothing else, for reading only. Each
+/// request is checked against the caller's access at that moment, and the token
+/// stops working when the caller logs out.
+///
+/// For one long recording, or a player outside the page, mint a link to that
+/// event or monitor instead. It can last longer and opens less.
+#[utoipa::path(
+    post,
+    path = "/api/v3/auth/media-token",
+    operation_id = "createMediaToken",
+    tag = "Auth",
+    request_body = CreateMediaTokenRequest,
+    responses(
+        (status = 200, description = "The media token", body = MediaTokenResponse),
+        (status = 400, description = "Lifetime out of range", body = AppResponseError),
+        (status = 401, description = "Unauthorized", body = AppResponseError)
+    ),
+    security(("jwt" = []))
+)]
+pub async fn create_media_token(
+    Extension(claims): Extension<UserClaims>,
+    Json(req): Json<CreateMediaTokenRequest>,
+) -> AppResult<Json<MediaTokenResponse>> {
+    req.validate().map_err(AppError::InvalidInputError)?;
+    let ttl = req
+        .ttl_seconds
+        .map(Duration::from_secs)
+        .unwrap_or(MEDIA_TOKEN_DEFAULT_TTL);
+    let expires_at = crate::util::time::unix_now() + ttl.as_secs() as i64;
+    Ok(Json(MediaTokenResponse {
+        token: media_url::sign_media_token(claims.uid, expires_at),
+        expires_at,
+    }))
 }
 
 /// Mint a signed link to a monitor's live HLS playlist

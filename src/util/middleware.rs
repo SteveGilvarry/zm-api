@@ -112,10 +112,13 @@ pub async fn authenticated_middleware(
 /// 1. `Authorization: Bearer <token>` header (preferred)
 /// 2. `?token=<token>` query parameter (fallback for media elements)
 ///
+/// A request with a signed URL or media token (`?st=`) has been checked already.
+///
 /// # Security Note
 ///
-/// Query parameter tokens are visible in browser history and server logs. This is standard
-/// practice for media streaming but the frontend should be aware of this trade-off.
+/// Query parameter tokens are visible in browser history and server logs, and
+/// `?token=` is the whole access token. It is kept for existing clients; new
+/// ones use `?st=`.
 pub async fn media_auth_middleware(
     request: Request,
     next: Next,
@@ -159,6 +162,23 @@ pub async fn media_auth_middleware(
             Err((StatusCode::UNAUTHORIZED, "Invalid token".to_string()))
         }
     }
+}
+
+/// For media a browser downloads by URL: a signed URL (`?st=`, checked by
+/// `media_grant_layer`) or the header. Never `?token=`, which these routes have
+/// not accepted before and which would put the access token in a URL.
+pub async fn signed_or_header_middleware(
+    request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, String)> {
+    if request
+        .extensions()
+        .get::<crate::service::media_grant::MediaGrant>()
+        .is_some()
+    {
+        return Ok(next.run(request).await);
+    }
+    auth_middleware(request, next).await
 }
 
 /// Extract Bearer token from Authorization header
