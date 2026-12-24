@@ -1,6 +1,6 @@
 use crate::handlers::media_jobs as h;
 use crate::server::state::AppState;
-use crate::util::middleware::auth_middleware;
+use crate::util::middleware::{auth_middleware, signed_or_header_middleware};
 use axum::{middleware, routing::get, Router};
 
 /// An event's video files: with the streaming routes, outside compression.
@@ -25,12 +25,17 @@ pub fn add_event_video_routes(router: Router<AppState>, state: AppState) -> Rout
         )
         .route(
             "/api/v3/events/{id}/videos/{name}",
-            get(h::download_video)
-                .delete(h::delete_video)
-                .route_layer(to_storage_owner()),
+            axum::routing::delete(h::delete_video).route_layer(to_storage_owner()),
         )
         .layer(middleware::from_fn(auth_middleware));
-    router.merge(protected)
+    // Downloads also take a signed URL, for a plain link in a page.
+    let download = Router::new()
+        .route(
+            "/api/v3/events/{id}/videos/{name}",
+            get(h::download_video).route_layer(to_storage_owner()),
+        )
+        .layer(middleware::from_fn(signed_or_header_middleware));
+    router.merge(protected.merge(download))
 }
 
 /// The media job queue (Events-gated by the caller).

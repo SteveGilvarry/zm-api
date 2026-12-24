@@ -866,6 +866,73 @@
         ]
       }
     },
+    "/api/v3/auth/media-token": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Mint a short-lived token for media URLs",
+        "description": "For a web page, whose `<img>`, `<video>`, `<audio>`, `EventSource` and\nWebSocket requests can't send a header. Add it to their URLs as\n`st=<token>`, instead of putting the access token there as `token=`.\n\nIt opens the media the caller may see (thumbnails, snapshots, frames, event\nvideo, live streams, alarm sounds) and nothing else, for reading only. Each\nrequest is checked against the caller's access at that moment, and the token\nstops working when the caller logs out.\n\nFor one long recording, or a player outside the page, mint a link to that\nevent or monitor instead. It can last longer and opens less.",
+        "operationId": "createMediaToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMediaTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The media token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Lifetime out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
     "/api/v3/auth/refresh": {
       "post": {
         "tags": [
@@ -5093,7 +5160,7 @@
           "Events Playback"
         ],
         "summary": "Get recorded event video metadata.",
-        "description": "- Requires a valid JWT (header or `?token=`).",
+        "description": "- Requires a valid JWT (header or `?token=`), or a media token or signed link as `?st=`.",
         "operationId": "get_event_info",
         "parameters": [
           {
@@ -13186,7 +13253,7 @@
           "Live Streaming"
         ],
         "summary": "Stream a monitor's live detection boxes (server-sent events)",
-        "description": "For drawing boxes over live video. Each event is named `detection`\n(objects) or `motion` (regions that moved) and carries a `LiveDetections`:\nthe boxes found in one analysed frame.\n\nBox coordinates are fractions of the analysed frame, 0 to 1, with the\norigin at the top left. Multiply by the size of the video on screen. This\nholds whichever of the camera's streams was analysed, so a box found on a\nsub stream lands in the right place over the main stream.\n\nA detector reports only frames where it found something. Clear the boxes\nwhen nothing has arrived for about a second. Events are sent as the worker\nreports them, so over a low-latency view (WebRTC) the boxes sit on the\npicture, and over HLS they run ahead of it by the player's delay.\n\nOnly monitors run by a zm-next worker report boxes. Accepts `?token=` for\n`EventSource`. A `lagged` event means the client fell behind and missed\nsome.",
+        "description": "For drawing boxes over live video. Each event is named `detection`\n(objects) or `motion` (regions that moved) and carries a `LiveDetections`:\nthe boxes found in one analysed frame.\n\nBox coordinates are fractions of the analysed frame, 0 to 1, with the\norigin at the top left. Multiply by the size of the video on screen. This\nholds whichever of the camera's streams was analysed, so a box found on a\nsub stream lands in the right place over the main stream.\n\nA detector reports only frames where it found something. Clear the boxes\nwhen nothing has arrived for about a second. Events are sent as the worker\nreports them, so over a low-latency view (WebRTC) the boxes sit on the\npicture, and over HLS they run ahead of it by the player's delay.\n\nOnly monitors run by a zm-next worker report boxes. Accepts a media token (`?st=`)\nor `?token=` for `EventSource`. A `lagged` event means the client fell behind and missed\nsome.",
         "operationId": "streamMonitorDetections",
         "parameters": [
           {
@@ -13266,7 +13333,7 @@
           "Live Streaming"
         ],
         "summary": "Stream a monitor's status changes (server-sent events)",
-        "description": "The first event, `status`, is the current state as a `WorkerStatus`. After\nthat, each event is named by what changed (`hello`, `worker_state`,\n`stream_auth_failed`, `worker_degraded`, `connection_failed`,\n`connection_restored`, `capture_failed`, `capture_resumed`, `disconnected`)\nand carries a `StatusChange`. Accepts `?token=` for `EventSource`.",
+        "description": "The first event, `status`, is the current state as a `WorkerStatus`. After\nthat, each event is named by what changed (`hello`, `worker_state`,\n`stream_auth_failed`, `worker_degraded`, `connection_failed`,\n`connection_restored`, `capture_failed`, `capture_resumed`, `disconnected`)\nand carries a `StatusChange`. Accepts a media token (`?st=`) or `?token=`\nfor `EventSource`.",
         "operationId": "streamMonitorEvents",
         "parameters": [
           {
@@ -21130,7 +21197,7 @@
           "System"
         ],
         "summary": "An alarm sound",
-        "description": "- A file from ZoneMinder's sounds directory (`ZM_DIR_SOUNDS`), for the\n  watch page to play on alarm when `ZM_WEB_SOUND_ON_ALARM` is on; the\n  option `ZM_WEB_ALARM_SOUND` names the file.\n- Takes `?token=` as well as the header, so an `<audio>` element can load it.",
+        "description": "- A file from ZoneMinder's sounds directory (`ZM_DIR_SOUNDS`), for the\n  watch page to play on alarm when `ZM_WEB_SOUND_ON_ALARM` is on; the\n  option `ZM_WEB_ALARM_SOUND` names the file.\n- Takes a media token (`?st=`) or `?token=` as well as the header, so an\n  `<audio>` element can load it.",
         "operationId": "get_sound",
         "parameters": [
           {
@@ -26396,6 +26463,21 @@
           }
         }
       },
+      "CreateMediaTokenRequest": {
+        "type": "object",
+        "description": "Mint a media token.",
+        "properties": {
+          "ttl_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Lifetime in seconds, 60 to 3600 (an hour). Default 900 (15 minutes).",
+            "minimum": 0
+          }
+        }
+      },
       "CreateMenuItemRequest": {
         "type": "object",
         "required": [
@@ -26899,6 +26981,14 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "cpu_affinity": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pin the monitor's capture, decoder, analysis and event threads to the\nCPUs that share a cache with its capture thread (ZoneMinder 1.39.62,\ndefault off). Helps on large servers with several CPU sockets, and can\nlower the frame rate on ordinary ones."
           },
           "decoder": {
             "type": [
@@ -31534,6 +31624,26 @@
           }
         }
       },
+      "MediaTokenResponse": {
+        "type": "object",
+        "description": "A short-lived, read-only token for media URLs.",
+        "required": [
+          "token",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time the token stops working. Mint another before then."
+          },
+          "token": {
+            "type": "string",
+            "description": "Add it to a media URL as `st=<token>`.",
+            "example": "1.u.3.1760000000.1760000900.Q2…"
+          }
+        }
+      },
       "MenuItemResponse": {
         "type": "object",
         "required": [
@@ -32053,6 +32163,7 @@
           "wall_clock_timestamps",
           "go2rtc_enabled",
           "go2rtc_disable_back_channel",
+          "cpu_affinity",
           "stream_channel",
           "save_jpe_gs",
           "video_writer",
@@ -32238,6 +32349,11 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "cpu_affinity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Worker threads are pinned to the CPUs that share a cache with the\ncapture thread."
           },
           "decoder": {
             "type": [
@@ -38876,6 +38992,14 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "cpu_affinity": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pin the monitor's capture, decoder, analysis and event threads to the\nCPUs that share a cache with its capture thread (ZoneMinder 1.39.62,\ndefault off). Helps on large servers with several CPU sockets, and can\nlower the frame rate on ordinary ones."
           },
           "decoder": {
             "type": [

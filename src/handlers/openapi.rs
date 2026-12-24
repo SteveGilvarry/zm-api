@@ -25,6 +25,7 @@ use crate::util::claim::UserClaims;
         // auth
         crate::handlers::auth::login,
         crate::handlers::auth::logout,
+        crate::handlers::media_links::create_media_token,
         crate::handlers::auth::refresh_token,
         crate::handlers::auth::me,
         crate::handlers::auth::change_password,
@@ -626,7 +627,9 @@ use crate::util::claim::UserClaims;
             UpdateMonitorRequest,
             MonitorStateRequest,
             crate::dto::request::CreateMediaLinkRequest,
+            crate::dto::request::CreateMediaTokenRequest,
             crate::dto::response::MediaLinkResponse,
+            crate::dto::response::MediaTokenResponse,
             crate::dto::response::RtspLinkResponse,
             crate::dto::request::event_export::ExportPart,
             crate::dto::request::media_jobs::VideoTransform,

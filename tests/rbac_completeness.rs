@@ -45,6 +45,11 @@ const AUTHENTICATED_UNGATED: &[(&str, &str)] = &[
     ("/api/v3/me/password", "self-service password change"),
     ("/api/v3/auth/logout", "revokes the caller's own tokens"),
     (
+        "/api/v3/auth/media-token",
+        "grants nothing itself: each request it opens is checked against what \
+         the user may see",
+    ),
+    (
         "/api/v3/notifications",
         "the caller's own push tokens, as ZoneMinder's API allows any user",
     ),
