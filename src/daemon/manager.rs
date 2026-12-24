@@ -3487,15 +3487,24 @@ fn rtsp_port_configured(value: Option<&str>) -> bool {
 /// an absolute path of plain characters to an executable file. With no setting
 /// at all, ZoneMinder looks where its packages expect it.
 fn neolink_installed(path: Option<&str>) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let path = path.unwrap_or("/usr/bin/neolink");
     let plain = path.starts_with('/')
         && path.len() > 1
         && path
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '/' | '-'));
-    plain
-        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    plain && is_executable(path)
+}
+
+#[cfg(unix)]
+fn is_executable(path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
 }
 
 /// Extract monitor ID from daemon arguments.
@@ -3708,6 +3717,7 @@ mod stored_input_tests {
         assert!(unsafe_monitor_inputs(&m, None).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn neolink_counts_as_installed_only_as_an_executable_file() {
         use std::os::unix::fs::PermissionsExt;
