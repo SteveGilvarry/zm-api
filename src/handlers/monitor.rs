@@ -325,6 +325,7 @@ pub async fn get_audio_level(
     request_body = AlarmControlRequest,
     responses(
         (status = 200, description = "Monitor alarm controlled successfully", body = MonitorResponse),
+        (status = 503, description = "The monitor's zmc or zm-next worker is not running", body = AppResponseError),
         (status = 400, description = "Invalid request data", body = AppResponseError),
         (status = 401, description = "Unauthorized - Invalid or missing token", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),

@@ -7,8 +7,8 @@
 //!   finds new events, and the open and recently closed ones are re-read for
 //!   their end and their notes (object detection writes its result there).
 //!   This works for monitors on any server.
-//! - **Alarm state** comes from each local monitor's shared memory, read
-//!   [`TICK`] times a second. A change in a monitor's last event id there
+//! - **Alarm state** comes from each local monitor's shared memory, or its
+//!   zm-next worker, read every [`TICK`]. A change in a monitor's last event id there
 //!   also triggers an immediate events check, so `event_start` isn't held
 //!   to the database poll.
 //!
@@ -85,7 +85,8 @@ impl From<&events::Model> for EventInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct AlarmInfo {
     pub monitor_id: u32,
-    /// `idle`, `prealarm`, `alarm`, `alert`, or `unknown` (zmc not running).
+    /// `idle`, `prealarm`, `alarm`, `alert`, or `unknown` (neither zmc nor a
+    /// zm-next worker is running).
     pub state: String,
     /// The last analysed frame's score.
     pub score: u32,
@@ -410,6 +411,9 @@ async fn run(state: AppState) {
     let mut events = EventTracker::default();
     let mut shm: HashMap<u32, MonitorShm> = HashMap::new();
     let mut monitors: Vec<u32> = Vec::new();
+    // The ones a zm-next worker captures. Any shared memory they have was left
+    // behind by zmc.
+    let mut on_zmnext: Vec<u32> = Vec::new();
     let mut monitors_at: Option<Instant> = None;
     let mut polled_at: Option<Instant> = None;
     let mut idle_since: Option<Instant> = None;
@@ -435,8 +439,12 @@ async fn run(state: AppState) {
         let now = Instant::now();
         if monitors_at.is_none_or(|t| now.duration_since(t) >= MONITOR_REFRESH) {
             monitors = local_monitors(&state).await;
-            shm.retain(|id, _| monitors.contains(id));
-            for &id in &monitors {
+            match crate::service::monitor_pipeline::all_run_here(&state).await {
+                Ok(ids) => on_zmnext = ids,
+                Err(e) => warn!("event stream: listing the zm-next monitors: {e}"),
+            }
+            shm.retain(|id, _| monitors.contains(id) && !on_zmnext.contains(id));
+            for &id in monitors.iter().filter(|id| !on_zmnext.contains(id)) {
                 if let std::collections::hash_map::Entry::Vacant(slot) = shm.entry(id) {
                     if let Ok(s) = MonitorShm::connect(id) {
                         slot.insert(s);
@@ -450,6 +458,12 @@ async fn run(state: AppState) {
         let mut lost = Vec::new();
         for &id in &monitors {
             let (name, score, last_event) = match shm.get(&id) {
+                _ if on_zmnext.contains(&id) => {
+                    match crate::service::zmnext::alarm::current(&state, id) {
+                        Some(alarm) => (alarm.state, alarm.score, 0),
+                        None => ("unknown", 0, 0),
+                    }
+                }
                 // A dead heartbeat means zmc stopped (or restarted with a new
                 // segment, which the next refresh reconnects to).
                 Some(s) if s.is_valid() && s.is_alive(Duration::from_secs(10)) => (

@@ -51,6 +51,36 @@ pub async fn find_by_monitor_id(
     Ok(MonitorStatuses::find_by_id(monitor_id).one(db).await?)
 }
 
+/// Write a monitor's row as zmc does, for a capture process that reports no
+/// frame rate or bandwidth.
+pub async fn report(db: &DatabaseConnection, monitor_id: u32, status: Status) -> AppResult<()> {
+    use crate::entity::monitor_status::Column;
+    MonitorStatuses::insert(ActiveModel {
+        monitor_id: Set(monitor_id),
+        status: Set(status),
+        capture_fps: Set(Decimal::ZERO),
+        analysis_fps: Set(Decimal::ZERO),
+        capture_bandwidth: Set(0),
+        // The column's default is the database's clock, the one zmc writes and
+        // readers compare with; ours may be in another time zone.
+        updated_on: NotSet,
+    })
+    .on_conflict(
+        sea_query::OnConflict::column(Column::MonitorId)
+            .update_columns([
+                Column::Status,
+                Column::CaptureFps,
+                Column::AnalysisFps,
+                Column::CaptureBandwidth,
+            ])
+            .value(Column::UpdatedOn, sea_query::Expr::current_timestamp())
+            .to_owned(),
+    )
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+
 pub async fn update(
     db: &DatabaseConnection,
     monitor_id: u32,

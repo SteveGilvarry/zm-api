@@ -7,13 +7,15 @@ use utoipa::ToSchema;
 pub struct MonitorStatusResponse {
     pub monitor_id: u32,
     pub status: String,
+    /// "0.00" for a monitor zm-next captures: its worker reports no frame
+    /// rate, and no bandwidth.
     pub capture_fps: String,
     pub analysis_fps: String,
     pub capture_bandwidth: i32,
     pub updated_on: String,
-    /// Live alarm state from the monitor's shared memory: `idle`,
-    /// `prealarm`, `alarm` or `alert` (what `zmu -s` reports). Only on
-    /// `GET /monitor-status/{id}`, and only while zmc is running.
+    /// Live alarm state: `idle`, `prealarm`, `alarm` or `alert` (what
+    /// `zmu -s` reports). Only on `GET /monitor-status/{id}`, and only while
+    /// the monitor's zmc or zm-next worker is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alarm_state: Option<String>,
     /// Whether alarms are forced off (`zmu -n`, or `disable_alarms` on the

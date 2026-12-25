@@ -12235,6 +12235,16 @@
               }
             }
           },
+          "503": {
+            "description": "The monitor's zmc or zm-next worker is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -23282,7 +23292,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100",
+            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100.\nAt most 255 for a monitor zm-next captures.",
             "minimum": 0
           },
           "text": {
@@ -23290,7 +23300,7 @@
               "string",
               "null"
             ],
-            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent."
+            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent.\nDropped for a monitor zm-next captures."
           }
         }
       },
@@ -32971,7 +32981,7 @@
               "string",
               "null"
             ],
-            "description": "Live alarm state from the monitor's shared memory: `idle`,\n`prealarm`, `alarm` or `alert` (what `zmu -s` reports). Only on\n`GET /monitor-status/{id}`, and only while zmc is running."
+            "description": "Live alarm state: `idle`, `prealarm`, `alarm` or `alert` (what\n`zmu -s` reports). Only on `GET /monitor-status/{id}`, and only while\nthe monitor's zmc or zm-next worker is running."
           },
           "alarms_disabled": {
             "type": [
@@ -32995,7 +33005,8 @@
             "format": "int32"
           },
           "capture_fps": {
-            "type": "string"
+            "type": "string",
+            "description": "\"0.00\" for a monitor zm-next captures: its worker reports no frame\nrate, and no bandwidth."
           },
           "monitor_id": {
             "type": "integer",

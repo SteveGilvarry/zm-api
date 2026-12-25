@@ -119,6 +119,23 @@ pub async fn delete(state: &AppState, monitor_id: u32, scope: &MonitorScope) -> 
     Ok(())
 }
 
+/// Whether zm-next captures this monitor here. The monitor's switch stays on
+/// after a hand-back to ZoneMinder's own daemons, which start zmc whatever it
+/// says, so the switch alone doesn't tell.
+pub async fn runs_here(state: &AppState, monitor_id: u32) -> bool {
+    state.config.zmnext.enabled
+        && state.daemon_manager.is_some()
+        && repo::zmnext_monitor::is_enabled(state.db(), monitor_id).await
+}
+
+/// The monitors [`runs_here`] is true of, some of which another server may run.
+pub async fn all_run_here(state: &AppState) -> AppResult<Vec<u32>> {
+    if !state.config.zmnext.enabled || state.daemon_manager.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(repo::zmnext_monitor::enabled_ids(state.db()).await?)
+}
+
 /// "Make this monitor zm-next": switch it on in `zmnext_monitor` and restart it
 /// on a worker. A monitor with no stored graph runs the pipeline made from its
 /// row and zones. That one is returned but not stored: a stored copy would go
