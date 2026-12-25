@@ -88,49 +88,25 @@ async fn engine(app: &TestApp, monitor: u32) -> (Value, Value) {
     fields(&one)
 }
 
-/// Every monitor says which engine runs it, without a request per monitor. A
-/// server with zm-next off runs zmc whatever the monitor's switch says.
+/// Where ZoneMinder runs the daemons it runs zmc, whatever the monitor's
+/// switch says: the switch stays on after a hand-back.
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
-async fn monitors_say_which_engine_runs_them() {
+async fn a_switched_monitor_is_zmcs_while_zoneminder_runs_the_daemons() {
     let db = get_test_db().await.expect("test database");
     migrate_test_db(&db).await;
-    let on = TestApp::spawn_with(|state| {
+    let app = TestApp::spawn_with(|state| {
+        assert!(state.daemon_manager.is_none());
         let mut config = (*state.config).clone();
         config.zmnext.enabled = true;
         state.config = Arc::new(config);
     })
     .await;
-    let off = TestApp::spawn_with(|state| {
-        let mut config = (*state.config).clone();
-        config.zmnext.enabled = false;
-        state.config = Arc::new(config);
-    })
-    .await;
     let monitor = insert_monitor(&db, "zmnext_engine").await.unwrap();
     let _mon = RowGuard::monitor(monitor.id);
-
-    // No daemon manager in either: zm-next can't be switched to.
-    assert_eq!(engine(&on, monitor.id).await, (json!("zmc"), json!(false)));
     switch(&db, monitor.id, true).await;
-    assert_eq!(
-        engine(&on, monitor.id).await,
-        (json!("zm-next"), json!(false))
-    );
-    assert_eq!(engine(&off, monitor.id).await, (json!("zmc"), json!(false)));
 
-    // An edit answers with the monitor too, and must not lose the fields.
-    let edited = on
-        .patch_json(
-            &format!("/api/v3/monitors/{}", monitor.id),
-            &superuser_token(),
-            &json!({"notes": "engine"}),
-        )
-        .await;
-    assert_eq!(edited.status(), StatusCode::OK, "{}", edited.text());
-    let edited: Value = edited.json();
-    assert_eq!(edited["capture_engine"], "zm-next");
-    assert_eq!(edited["zmnext_available"], false);
+    assert_eq!(engine(&app, monitor.id).await, (json!("zmc"), json!(false)));
 
     let _ = zmnext_monitor::Entity::delete_by_id(monitor.id)
         .exec(&db)

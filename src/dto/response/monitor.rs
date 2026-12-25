@@ -178,8 +178,9 @@ pub struct MonitorResponse {
     /// What the live view renders: video, audio visualization, or both.
     pub what_display: String,
     pub recording: String,
-    /// What captures this monitor: zm-next when the monitor is switched to it
-    /// and `[zmnext].enabled` is on, otherwise ZoneMinder's zmc.
+    /// What captures this monitor: zm-next when the monitor is switched to it,
+    /// `[zmnext].enabled` is on and zm-api runs the daemons, otherwise
+    /// ZoneMinder's zmc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_engine: Option<CaptureEngine>,
     /// Whether `POST /monitors/{id}/zmnext` can switch this monitor to

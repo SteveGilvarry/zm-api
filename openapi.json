@@ -32304,7 +32304,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/CaptureEngine",
-                "description": "What captures this monitor: zm-next when the monitor is switched to it\nand `[zmnext].enabled` is on, otherwise ZoneMinder's zmc."
+                "description": "What captures this monitor: zm-next when the monitor is switched to it,\n`[zmnext].enabled` is on and zm-api runs the daemons, otherwise\nZoneMinder's zmc."
               },
               {
                 "type": "null"

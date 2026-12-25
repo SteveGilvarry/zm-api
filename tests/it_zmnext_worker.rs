@@ -161,8 +161,8 @@ fn detector(pipeline: &Value) -> &Value {
     detect
 }
 
-/// A server that can run zm-next says so on each monitor, and stops once the
-/// worker's program is gone, as `POST .../zmnext` would refuse.
+/// Each monitor says which engine runs it, and whether zm-next could: not once
+/// the worker's program is gone, as `POST .../zmnext` would refuse.
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn monitors_say_whether_zm_next_can_run_them() {
@@ -174,6 +174,15 @@ async fn monitors_say_whether_zm_next_can_run_them() {
     assert_eq!(body["zmnext_available"], true);
     let status = rig.send(Method::GET, &zmnext, json!({})).await;
     assert_eq!(status["available"], true);
+
+    rig.enable().await;
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["capture_engine"], "zm-next");
+    let edited = rig
+        .send(Method::PATCH, &path, json!({"notes": "engine"}))
+        .await;
+    assert_eq!(edited["capture_engine"], "zm-next");
+    assert_eq!(edited["zmnext_available"], true);
 
     std::fs::remove_file(rig.dir.path().join("zm-core")).unwrap();
     let body = rig.send(Method::GET, &path, json!({})).await;

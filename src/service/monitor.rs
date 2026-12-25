@@ -78,9 +78,10 @@ impl<'a> Engines<'a> {
         let here = !cluster.relays()
             || crate::cluster::owner(cluster.this_server(), monitor.server_id)
                 == crate::cluster::Owner::Here;
-        // Another server's `[zmnext].enabled` can't be read from here.
-        let zmnext =
-            self.switched.contains(&monitor.id) && (!here || self.state.config.zmnext.enabled);
+        // The switch outlives a hand-back to ZoneMinder's own daemons, which
+        // start zmc whatever it says. Another server's side can't be read here.
+        let runs_zmnext = self.state.config.zmnext.enabled && self.state.daemon_manager.is_some();
+        let zmnext = self.switched.contains(&monitor.id) && (!here || runs_zmnext);
         monitor.capture_engine = Some(if zmnext {
             CaptureEngine::ZmNext
         } else {
