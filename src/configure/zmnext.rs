@@ -18,9 +18,9 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct ZmNextConfig {
     /// `[zmnext].enabled`: `true`, `false`, or `"auto"` (the default). Auto
-    /// turns zm-next on when ZoneMinder's schema has `Monitors.UseZmNext`, the
-    /// column a zm-next-capable ZoneMinder adds; zm-api never assumes zm-next
-    /// is installed otherwise. Resolved into [`Self::enabled`] at startup.
+    /// turns zm-next on when the worker binary (`[zmnext.worker].binary`) is
+    /// installed; zm-api never assumes zm-next is installed otherwise.
+    /// Resolved into [`Self::enabled`] at startup.
     #[serde(rename = "enabled")]
     pub setting: EnabledSetting,
     /// Whether zm-next is on, after resolving `setting`. When false, no
@@ -86,13 +86,13 @@ impl<'de> Deserialize<'de> for EnabledSetting {
 }
 
 impl ZmNextConfig {
-    /// Settle `enabled` from the setting and whether the database has
-    /// `Monitors.UseZmNext`.
-    pub fn resolve(&mut self, use_zmnext_column: bool) {
+    /// Settle `enabled` from the setting and whether the worker binary is
+    /// installed.
+    pub fn resolve(&mut self, worker_installed: bool) {
         self.enabled = match self.setting {
             EnabledSetting::On => true,
             EnabledSetting::Off => false,
-            EnabledSetting::Auto => use_zmnext_column,
+            EnabledSetting::Auto => worker_installed,
         };
     }
 }
@@ -188,8 +188,9 @@ pub struct IngestConfig {
     /// Storage row id the indexed clips belong to. `None` → ZoneMinder's
     /// default (lowest-id) storage, resolved at ingest time.
     pub default_storage_id: Option<u16>,
-    /// Idle gap (seconds) after which an open event with no further detections
-    /// is auto-finalized if no `recording_saved` arrived. 0 disables.
+    /// Seconds without a detection after which an event no recording belongs to
+    /// is closed. An event with a recording ends when that is saved. 0 never
+    /// closes them.
     pub idle_finalize_seconds: u64,
 }
 
@@ -231,7 +232,7 @@ impl Default for IngestConfig {
             channel_capacity: 256,
             event_name: "zm-next".to_string(),
             default_storage_id: None,
-            idle_finalize_seconds: 0,
+            idle_finalize_seconds: 60,
         }
     }
 }
@@ -296,15 +297,12 @@ mod tests {
 
         let mut auto = parse("[zmnext]").unwrap();
         auto.resolve(false);
-        assert!(
-            !auto.enabled,
-            "no UseZmNext column: zm-next isn't installed"
-        );
+        assert!(!auto.enabled, "no worker binary: zm-next isn't installed");
         auto.resolve(true);
         assert!(auto.enabled);
         let mut off = parse("[zmnext]\nenabled = false").unwrap();
         off.resolve(true);
-        assert!(!off.enabled, "explicitly off wins over the column");
+        assert!(!off.enabled, "explicitly off wins over an installed worker");
         let mut on = parse("[zmnext]\nenabled = true").unwrap();
         on.resolve(false);
         assert!(on.enabled);

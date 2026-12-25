@@ -1,0 +1,347 @@
+//! What the zm-next event ingestor writes to `Events`, against the test
+//! database.
+//!
+//!   APP_PROFILE=test-db cargo test --test integration it_zmnext_ingest:: -- --include-ignored
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::fixtures::{insert_monitor, insert_storage, RowGuard};
+use common::test_db::{get_test_db, migrate_test_db};
+use jiff::Timestamp;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+};
+use tokio::sync::mpsc;
+use zm_api::configure::zmnext::IngestConfig;
+use zm_api::entity::sea_orm_active_enums::{Recording, Scheme};
+use zm_api::entity::{events, monitors};
+use zm_api::service::zmnext::EventIngestor;
+use zm_api::streaming::source::protocol::{
+    EVENT_DETECTION, EVENT_RECORDING_OPENING, EVENT_RECORDING_SAVED,
+};
+use zm_api::streaming::source::router::ControlReply;
+use zm_api::streaming::source::{MonitorEvent, MonitorEventEnvelope};
+use zm_api::util::datetime_to_utc;
+
+const PERSON: &str = r#"{"objects":[{"label":"person","confidence":0.9,"x":1,"y":1,"w":9,"h":9}]}"#;
+
+struct Rig {
+    db: DatabaseConnection,
+    monitor: u32,
+    tx: mpsc::Sender<MonitorEventEnvelope>,
+    task: tokio::task::JoinHandle<()>,
+    _guard: RowGuard,
+}
+
+impl Rig {
+    async fn new(label: &str, recording: Recording, idle_finalize_seconds: u64) -> Self {
+        let db = get_test_db().await.expect("test database");
+        migrate_test_db(&db).await;
+        let monitor = insert_monitor(&db, label).await.unwrap();
+        let guard = RowGuard::monitor(monitor.id);
+        monitors::ActiveModel {
+            id: Set(monitor.id),
+            recording: Set(recording),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .unwrap();
+        let ingestor = EventIngestor::new(
+            Arc::new(db.clone()),
+            IngestConfig {
+                idle_finalize_seconds,
+                ..Default::default()
+            },
+            Default::default(),
+            None,
+        );
+        let (tx, rx) = mpsc::channel(16);
+        Rig {
+            db,
+            monitor: monitor.id,
+            tx,
+            task: tokio::spawn(ingestor.run(rx)),
+            _guard: guard,
+        }
+    }
+
+    async fn send(&self, code: u16, at: Timestamp, detail: &str) {
+        self.tx
+            .send(MonitorEventEnvelope {
+                monitor_id: self.monitor,
+                event: MonitorEvent {
+                    code,
+                    wall_clock_us: Some(at.as_microsecond() as u64),
+                    json_detail: Some(detail.to_string()),
+                    ..Default::default()
+                },
+                reply: ControlReply::detached(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn rows(&self) -> Vec<events::Model> {
+        events::Entity::find()
+            .filter(events::Column::MonitorId.eq(self.monitor))
+            .order_by_asc(events::Column::Id)
+            .all(&self.db)
+            .await
+            .unwrap()
+    }
+
+    /// Let everything sent so far be written, then return the rows and clean up.
+    async fn finish(self) -> Vec<events::Model> {
+        let Rig {
+            db,
+            monitor,
+            tx,
+            task,
+            _guard,
+        } = self;
+        drop(tx);
+        task.await.unwrap();
+        let found = events::Entity::find()
+            .filter(events::Column::MonitorId.eq(monitor))
+            .order_by_asc(events::Column::Id)
+            .all(&db)
+            .await
+            .unwrap();
+        let _ = events::Entity::delete_many()
+            .filter(events::Column::MonitorId.eq(monitor))
+            .exec(&db)
+            .await;
+        found
+    }
+}
+
+/// Seconds resolution, as the `DATETIME` columns keep.
+fn at(seconds_ago: i64) -> Timestamp {
+    Timestamp::from_second(Timestamp::now().as_second() - seconds_ago).unwrap()
+}
+
+/// ZoneMinder's `DATETIME` columns hold the server's local time. Run this
+/// somewhere other than UTC to see it fail.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn event_times_are_stored_as_zoneminder_stores_them() {
+    let rig = Rig::new("ingest_times", Recording::Always, 0).await;
+    let (start, end) = (at(60), at(30));
+    rig.send(
+        EVENT_RECORDING_OPENING,
+        start,
+        r#"{"clip_token":"a","trigger":"continuous"}"#,
+    )
+    .await;
+    rig.send(
+        EVENT_RECORDING_SAVED,
+        end,
+        r#"{"path":"/x/a.mp4","duration":30.0}"#,
+    )
+    .await;
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(datetime_to_utc(rows[0].start_date_time.unwrap()), start);
+    assert_eq!(datetime_to_utc(rows[0].end_date_time.unwrap()), end);
+}
+
+/// Recording = None: ZoneMinder makes no events, whatever is detected.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_monitor_that_records_nothing_gets_no_events() {
+    let rig = Rig::new("ingest_view_only", Recording::None, 0).await;
+    rig.send(EVENT_DETECTION, at(1), PERSON).await;
+    assert_eq!(rig.finish().await.len(), 0);
+}
+
+/// A detection that no recording follows must not leave an event open.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn an_event_with_no_recording_closes_when_it_goes_quiet() {
+    let rig = Rig::new("ingest_idle", Recording::OnMotion, 1).await;
+    let (first, last) = (at(10), at(4));
+    rig.send(EVENT_DETECTION, first, PERSON).await;
+    rig.send(EVENT_DETECTION, last, PERSON).await;
+    let mut rows = Vec::new();
+    for _ in 0..50 {
+        rows = rig.rows().await;
+        if rows.first().is_some_and(|r| r.end_date_time.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let _ = rig.finish().await;
+    assert_eq!(rows.len(), 1);
+    let end = rows[0].end_date_time.expect("closed");
+    assert_eq!(datetime_to_utc(end), last, "ends with its last detection");
+    assert_eq!(rows[0].length.to_string(), "6.00");
+}
+
+/// A recording is one event, however long it stays quiet.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_quiet_recording_stays_open() {
+    let rig = Rig::new("ingest_quiet", Recording::Always, 1).await;
+    rig.send(
+        EVENT_RECORDING_OPENING,
+        at(20),
+        r#"{"clip_token":"q","trigger":"continuous"}"#,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].end_date_time.is_none(), "still recording");
+}
+
+/// A worker that dies mid-recording never reports it saved. The recording it
+/// makes after its restart is another event, not the same one again: both
+/// clips would be given one path.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_recording_after_a_crash_is_its_own_event() {
+    let rig = Rig::new("ingest_crash", Recording::Always, 0).await;
+    let again = at(20);
+    for (token, when) in [("one", at(60)), ("one", at(50)), ("two", again)] {
+        let detail = format!(r#"{{"clip_token":"{token}","trigger":"continuous"}}"#);
+        rig.send(EVENT_RECORDING_OPENING, when, &detail).await;
+    }
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 2, "the repeated announcement is the same event");
+    assert_eq!(datetime_to_utc(rows[0].end_date_time.unwrap()), again);
+    assert!(rows[1].end_date_time.is_none());
+}
+
+/// The recording a crash cut short ends where its file does, not when the
+/// worker came back.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_recording_cut_short_ends_with_its_file() {
+    let rig = Rig::new("ingest_cut", Recording::Always, 0).await;
+    let root = tempfile::tempdir().unwrap();
+    let storage = insert_storage(
+        &rig.db,
+        "ingest_cut",
+        &root.path().to_string_lossy(),
+        Scheme::Medium,
+    )
+    .await
+    .unwrap();
+    let _storage = RowGuard::storage(storage.id);
+    monitors::ActiveModel {
+        id: Set(rig.monitor),
+        storage_id: Set(Some(storage.id)),
+        ..Default::default()
+    }
+    .update(&rig.db)
+    .await
+    .unwrap();
+    let (start, died) = (at(60), at(45));
+    let opening = |token: &str| format!(r#"{{"clip_token":"{token}","trigger":"continuous"}}"#);
+    rig.send(EVENT_RECORDING_OPENING, start, &opening("one"))
+        .await;
+    let mut rows = Vec::new();
+    for _ in 0..50 {
+        rows = rig.rows().await;
+        if rows.first().is_some_and(|r| !r.default_video.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = &rows[0];
+    let day = row.start_date_time.unwrap().date().to_string();
+    let dir = root
+        .path()
+        .join(format!("{}/{day}/{}", rig.monitor, row.id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::File::create(dir.join(&row.default_video))
+        .unwrap()
+        .set_modified(died.into())
+        .unwrap();
+
+    rig.send(EVENT_RECORDING_OPENING, at(20), &opening("two"))
+        .await;
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(datetime_to_utc(rows[0].end_date_time.unwrap()), died);
+    assert_eq!(rows[0].length.to_string(), "15.00");
+}
+
+/// After a zm-api restart the running recording's event is unknown, so a
+/// detection opens another one. Saving the recording must close its own event
+/// and leave the other to close by itself.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn saving_one_recording_does_not_forget_another_event() {
+    let rig = Rig::new("ingest_restart", Recording::Always, 1).await;
+    rig.send(
+        EVENT_RECORDING_OPENING,
+        at(60),
+        r#"{"clip_token":"old","trigger":"continuous"}"#,
+    )
+    .await;
+    let Rig {
+        db, monitor, tx, ..
+    } = &rig;
+    let mut old = None;
+    for _ in 0..50 {
+        old = events::Entity::find()
+            .filter(events::Column::MonitorId.eq(*monitor))
+            .one(db)
+            .await
+            .unwrap();
+        if old.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let old = old.expect("the first recording's event").id;
+    let _ = tx;
+
+    // The new zm-api process.
+    let (tx2, rx2) = mpsc::channel(16);
+    let second = EventIngestor::new(
+        Arc::new(rig.db.clone()),
+        IngestConfig {
+            idle_finalize_seconds: 1,
+            ..Default::default()
+        },
+        Default::default(),
+        None,
+    );
+    let task = tokio::spawn(second.run(rx2));
+    for (code, when, detail) in [
+        (EVENT_DETECTION, at(30), PERSON.to_string()),
+        (
+            EVENT_RECORDING_SAVED,
+            at(20),
+            format!(r#"{{"path":"/x/{old}-video.mp4","event_id":{old},"duration":40.0}}"#),
+        ),
+    ] {
+        tx2.send(MonitorEventEnvelope {
+            monitor_id: rig.monitor,
+            event: MonitorEvent {
+                code,
+                wall_clock_us: Some(when.as_microsecond() as u64),
+                json_detail: Some(detail),
+                ..Default::default()
+            },
+            reply: ControlReply::detached(),
+        })
+        .await
+        .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    drop(tx2);
+    task.await.unwrap();
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|r| r.end_date_time.is_some()),
+        "both events are closed: {rows:?}"
+    );
+}

@@ -1,11 +1,10 @@
 # zm-next Worker Integration
 
-> **Status (2026-06-28):** Done — coord pending. Tasks 1-5 landed in zm-api.
-> Outstanding cross-repo items: ZoneMinder fork's `Monitors.UseZmNext
-> TINYINT NOT NULL DEFAULT 0` migration; zm-next `store` plugin's
-> `recording_opening` / `assign_recording` handshake + stage-then-rename
-> behavior. Until both ship, `repo::monitors::use_zmnext` returns false on
-> the missing column and the integration is inert.
+> **Status (2026-12-05):** Done. Tasks 1-5 landed in zm-api, and both
+> cross-repo items are closed: zm-next's `store` plugin runs the
+> `recording_opening` / `assign_recording` handshake, and the per-monitor
+> switch moved from a planned `Monitors.UseZmNext` column to zm-api's own
+> `zmnext_monitor` table.
 
 Status as of this branch: zm-api can drive and ingest the per-monitor `zm-next`
 worker (`zm-core`) over the existing stream-socket protocol. The feature is
@@ -20,7 +19,7 @@ worker (`zm-core`) over the existing stream-socket protocol. The feature is
 | 5 | EVENT → Events/Frames ingest | `src/service/zmnext/{detail,ingest}.rs` |
 | 2 | Daemon spawns/supervises the worker | `src/daemon/manager.rs` |
 | 3 | Pipeline JSON generator | `src/service/zmnext/pipeline.rs` |
-| 4 | Per-monitor `UseZmNext` flag (graceful) | `src/repo/monitors.rs::use_zmnext` |
+| 4 | Per-monitor switch (`zmnext_monitor` table) | `src/repo/zmnext_monitor.rs` |
 | — | Config + wiring | `src/configure/zmnext.rs`, `src/server/state.rs` |
 
 ## Configuration
@@ -47,7 +46,7 @@ rtsp_transport = "tcp"
 channel_capacity = 256
 event_name = "zm-next"
 # default_storage_id = 1             # else lowest-id storage
-idle_finalize_seconds = 0
+idle_finalize_seconds = 60           # closes events no recording belongs to; 0 = never
 ```
 
 The daemon controller (`[daemon].enabled`) and streaming (`[streaming].enabled`)
@@ -55,7 +54,7 @@ must be on for the worker to be spawned and its media/events consumed.
 
 ## How a monitor is routed
 
-`DaemonManager` checks, per monitor, `[zmnext].enabled && Monitors.UseZmNext`.
+`DaemonManager` checks, per monitor, `[zmnext].enabled` and the monitor's row in `zmnext_monitor`.
 When true it spawns **one** `zm-core` worker instead of `zmc`/`zma`/`zmcontrol`:
 
 ```
@@ -64,8 +63,15 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
 
 * Stable process-map id: `zm-core --monitor-id <N>` (paths ride as extra args).
 * Stop: SIGTERM, like every other daemon.
-* "Reload": regenerate the pipeline JSON from current DB rows, then restart
-  (zm-next has no live reload).
+* "Reload": regenerate the pipeline JSON from current DB rows, then restart.
+* A saved pipeline graph or a zone edit is applied in place with `configure`
+  when the worker takes one, otherwise with a restart. Zone edits wait a second
+  for more, so drawing several zones is one change. A crash restart brings back
+  the pipeline as last changed.
+* With `[zmnext.share_inference]` on and no `zm-infer` running, workers start
+  anyway: they capture and record without detections, report that they are
+  degraded, and connect once the daemon is up. zm-api tries it again every
+  minute.
 * Supervision/backoff/watchdog/reconcile are the shared `ManagedProcess` paths.
 * Flipping the flag tears the other daemon down on the next `start_monitor`.
 
@@ -73,14 +79,18 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
 
 zm-next folded `store_filesystem` + `store_event` into one `store` plugin with a
 `mode`. The generator emits a single `store` stage and maps the monitor's
-ZoneMinder function to the mode:
+`Recording` and `Analysing` settings to the mode. The old `Function` column is
+not read, as `zmc` hasn't read it since 1.37:
 
-| ZM function | `store.mode` |
-|-------------|--------------|
-| `Record` | `continuous` |
-| `Mocord` | `both` |
-| `Modect`, `Nodect` | `event` |
-| `Monitor`/`None` | `continuous` (default) |
+| `Recording` | `Analysing` | `store.mode` | Was `Function` |
+|-------------|-------------|--------------|----------------|
+| `Always` | `None` | `continuous` | `Record` |
+| `Always` | `Always` | `both` | `Mocord` |
+| `OnMotion` | any | `event` | `Modect`, `Nodect` |
+| `None` | any | no `store` stage | `Monitor` |
+
+With `Analysing` = `None` the generated pipeline has no detector either. A
+stored graph runs whatever stages it holds.
 
 `continuous`/`both` emit `max_secs`; `event`/`both` emit `pre_roll_sec`,
 `post_roll_sec`, `max_buffer_sec`, `trigger_types` (all tunable in
@@ -136,32 +146,71 @@ One event is open per monitor at a time; `detection`/`description` decorate the
 open row (and open one themselves if they arrive before `recording_opening`,
 which then adopts it).
 
-## Open coordination items (ZoneMinder fork / zm-next)
+* A monitor with `Recording` = `None` gets no events. Its detections still go to
+  live viewers.
+* An event that no recording joins ends with its last detection, once
+  `idle_finalize_seconds` pass without another.
+* A `recording_opening` with a new `clip_token` while another recording is open
+  means the worker died before saving that one. Its event ends when its file was
+  last written, and the new recording gets its own event.
+* Event times are stored in the server's local time, as ZoneMinder stores them,
+  and the date in the clip path is the local one.
 
-* **`Monitors.UseZmNext TINYINT NOT NULL DEFAULT 0`** — owned by the fork's
-  migrations. Until it ships, `repo::monitors::use_zmnext` degrades to `false`
-  (legacy) on the missing column, so this code is inert and safe. It activates
-  automatically once the column exists. **Do not** add `UseZmNext` to the
-  `monitors` SeaORM entity — that widens the base `SELECT` and breaks every
-  monitor query on pre-migration databases.
-* **`store` plugin handshake (above)** — emit `recording_opening`, consume
-  `assign_recording` (stage-then-rename, same-filesystem `dir`), and echo
-  `event_id` in `recording_saved`. This is the one zm-next change the
-  integration requires.
+zm-api keeps one connection open to every zm-next worker for these events,
+whether or not anyone is watching. It asks for events only, and for video and
+audio while there is a viewer.
+
+## The per-monitor switch
+
+`zmnext_monitor (monitor_id, enabled, updated_at)` is a zm-api-owned table. A
+monitor with no row, or `enabled = 0`, runs on `zmc`. Any error reading it
+also reads as `zmc`, so a monitor never loses capture over it.
+
+The switch was first planned as a `Monitors.UseZmNext` column added by a
+ZoneMinder migration. No ZoneMinder release added it. A database where it was
+added by hand has its set flags copied into `zmnext_monitor` by the migration
+that creates the table.
 
 ## Per-camera migration (Task 6)
 
 The flag makes every step reversible:
 
-1. `UPDATE Monitors SET UseZmNext=1 WHERE Id=<N>;`
-2. Reconcile (≤60 s) or `restart_monitor(<N>)`: zm-api stops legacy zmc/zma and
-   spawns the zm-next worker, which opens its **own** RTSP connection (no shared
+1. `POST /api/v3/monitors/<N>/zmnext`. No graph is stored: the monitor runs the
+   pipeline made from its settings and zones, and follows changes to them. Save
+   one with `PUT /api/v3/monitors/<N>/pipeline` to run something else.
+2. zm-api stops legacy zmc/zma and spawns the zm-next worker, which opens its
+   **own** RTSP connection (no shared
    `/dev/shm`, no DB writes from zm-next — a clean parallel run).
 3. Validate parity vs. the same camera on legacy: motion/detection, recording
    continuity, live latency (WebRTC/HLS pull from the worker's stream socket
    exactly as from zmc).
-4. Happy ⇒ leave it. Unhappy ⇒ `UPDATE Monitors SET UseZmNext=0` and reconcile;
+4. Happy ⇒ leave it. Unhappy ⇒ `DELETE /api/v3/monitors/<N>/zmnext`;
    the worker is torn down and zmc/zma resume.
 
 PTZ and two-way audio for zm-next monitors go through zm-api's ONVIF client
 straight to the camera, **not** the stream socket.
+
+## Open items
+
+### Zone coordinates reach the worker as integers with no units
+
+Found 2026-12-05 while making zones take effect in zm-next's `decode_detect`
+(zm-next PR #6).
+
+`parse_coords` in `src/service/zmnext/pipeline.rs` parses each `Zones.Coords`
+pair as `i64`, and `translate_zones` sends no units. ZoneMinder 1.37 and later
+store zone coordinates as percentages with decimals (`Zones.Units = 'Percent'`,
+for example `12.50,30.00`). A pair with a decimal point fails to parse and is
+dropped, so the zone loses points or disappears. A whole-number percentage
+parses but is read by the worker as pixels, which shrinks the zone into the
+frame's top-left corner.
+
+To fix:
+
+- Parse coordinates as floats.
+- Carry `Zones.Units` into `ZoneSpec` and send `"units": "percent"` on each
+  zone when it is `Percent`. `decode_detect` accepts `units` of `pixels`
+  (default) or `percent`.
+- Privacy regions go through the same parser, so `privacy_mask` needs the same
+  check.
+- Add a unit test with a percent zone that has decimals.

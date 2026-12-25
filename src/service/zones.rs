@@ -70,6 +70,7 @@ pub async fn update(
     }
     let updated = repo::zones::update(state.db(), id, &req).await?;
     let updated = updated.ok_or_else(|| zone_not_found(id))?;
+    crate::service::monitor_pipeline::zones_changed(state, zone.monitor_id);
     Ok(ZoneResponse::from(&updated))
 }
 
@@ -83,6 +84,7 @@ pub async fn create(
         return Err(zone_not_found(monitor_id));
     }
     let model = repo::zones::create_for_monitor(state.db(), monitor_id, &req).await?;
+    crate::service::monitor_pipeline::zones_changed(state, monitor_id);
     Ok(ZoneResponse::from(&model))
 }
 
@@ -96,6 +98,7 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResul
     }
     let ok = repo::zones::delete_by_id(state.db(), id).await?;
     if ok {
+        crate::service::monitor_pipeline::zones_changed(state, zone.monitor_id);
         Ok(())
     } else {
         Err(zone_not_found(id))

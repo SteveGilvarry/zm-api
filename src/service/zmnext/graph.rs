@@ -17,7 +17,7 @@
 use serde_json::Value;
 
 /// Plugin kinds zm-api refuses inside a stored graph: capture is built from the
-/// monitor's `Path`/creds, and `store` (recording) is built from `Function`.
+/// monitor's `Path`/creds, and `store` (recording) from its `Recording`.
 const FORBIDDEN_KINDS: &[&str] = &["capture_rtsp_multi", "capture_file", "store"];
 
 /// Plugin kinds a stored graph may use: every plugin zm-next builds, minus

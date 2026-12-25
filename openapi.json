@@ -12838,21 +12838,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Monitor switched to zm-next; default graph materialized",
+            "description": "Monitor switched to zm-next, with the graph it runs. `stored` is false when that is the default made from its settings",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MonitorPipelineResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "UseZmNext column missing (fork migration required)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppResponseError"
                 }
               }
             }
@@ -12889,6 +12879,16 @@
           },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "zm-next is off, not installed, or daemon control is passive",
             "content": {
               "application/json": {
                 "schema": {
@@ -12935,16 +12935,6 @@
         "responses": {
           "200": {
             "description": "Monitor reverted to legacy zmc/zma (graph kept dormant)"
-          },
-          "400": {
-            "description": "UseZmNext column missing",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppResponseError"
-                }
-              }
-            }
           },
           "401": {
             "description": "Unauthorized",
@@ -31957,6 +31947,10 @@
             "format": "int32",
             "minimum": 0
           },
+          "stored": {
+            "type": "boolean",
+            "description": "`false`: nothing is stored for this monitor, and `graph` is what zm-api\nmakes from its settings. Its zones are added when the worker starts."
+          },
           "updated_at": {
             "type": "string"
           },
@@ -41472,7 +41466,7 @@
           },
           "use_zmnext": {
             "type": "boolean",
-            "description": "`UseZmNext` is set and `[zmnext].enabled` is on."
+            "description": "The monitor is switched to zm-next and `[zmnext].enabled` is on."
           },
           "worker": {
             "oneOf": [

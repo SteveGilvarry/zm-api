@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use tokio::task::JoinHandle;
@@ -361,6 +361,9 @@ pub struct MonitorSource {
     /// while disconnected or for a producer that sends none (zmc, older zm-next).
     hello_tx: watch::Sender<Option<(u64, WorkerHello)>>,
     hello_rx: watch::Receiver<Option<(u64, WorkerHello)>>,
+    /// Whether anyone wants video and audio. A zm-next worker kept only for its
+    /// events ([`SourceRouter::keep_events_for`]) is asked to send none.
+    media_wanted: watch::Sender<bool>,
 }
 
 impl MonitorSource {
@@ -393,7 +396,14 @@ impl MonitorSource {
             control_rx,
             hello_tx,
             hello_rx,
+            media_wanted: watch::channel(false).0,
         }
+    }
+
+    /// Whether the reader task is running, connected or not.
+    async fn reader_alive(&self) -> bool {
+        let handle = self.reader_handle.read().await;
+        handle.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     /// Number of audio packets read since the source was created
@@ -585,6 +595,9 @@ pub struct SourceRouter {
     worker_status: Arc<DashMap<u32, WorkerStatus>>,
     /// Every status change, for SSE subscribers.
     status_tx: broadcast::Sender<StatusChange>,
+    /// Monitors whose worker connection, on the primary socket, stays open for
+    /// events with no viewer.
+    kept: Arc<DashSet<u32>>,
 }
 
 /// Server-side WebRTC startup profile for a monitor's most recent session.
@@ -627,6 +640,7 @@ impl SourceRouter {
             commands: Arc::new(CommandBroker::new()),
             worker_status: Arc::new(DashMap::new()),
             status_tx: broadcast::channel(256).0,
+            kept: Arc::new(DashSet::new()),
         }
     }
 
@@ -663,7 +677,10 @@ impl SourceRouter {
             return Ok(source.clone());
         }
 
-        if self.active_sources.len() >= self.config.max_active_sources {
+        // Kept monitors are open whether or not anyone watches, so they don't
+        // use up a viewer's place.
+        let watched = self.active_sources.len().saturating_sub(self.kept.len());
+        if watched >= self.config.max_active_sources {
             warn!(
                 "Max active sources ({}) reached, cannot add monitor {}",
                 self.config.max_active_sources, monitor_id
@@ -788,12 +805,22 @@ impl SourceRouter {
     }
 
     async fn start_stream_reader(&self, source: &Arc<MonitorSource>) {
+        source.media_wanted.send_replace(true);
+        self.spawn_reader(source).await;
+    }
+
+    /// Start the reader task unless it is running. Whether it also asks for
+    /// media is up to `media_wanted`.
+    async fn spawn_reader(&self, source: &Arc<MonitorSource>) {
         let monitor_id = source.monitor_id;
         let stream = source.stream;
         // Commands, worker status and monitor events belong to the primary
         // socket. The secondary carries media, and events about the second
         // stream alone.
         let primary = stream == SourceStream::Primary;
+        // Held to the end, so two callers can't both start one: a second reader
+        // would store every event twice.
+        let mut handle_guard = source.reader_handle.write().await;
 
         // Skip only when a reader task is still alive. The `active` flag is
         // not a reliable "running" signal: it is false during normal
@@ -801,13 +828,10 @@ impl SourceRouter {
         // aborted by `stop_reader`. Keying off the `JoinHandle` instead means
         // a dead/aborted/panicked reader is correctly restarted, while a live
         // one (even mid-reconnect) is never duplicated.
-        {
-            let handle_guard = source.reader_handle.read().await;
-            if let Some(handle) = handle_guard.as_ref() {
-                if !handle.is_finished() {
-                    debug!("Reader already running for monitor {}", monitor_id);
-                    return;
-                }
+        if let Some(handle) = handle_guard.as_ref() {
+            if !handle.is_finished() {
+                debug!("Reader already running for monitor {}", monitor_id);
+                return;
             }
         }
 
@@ -828,6 +852,8 @@ impl SourceRouter {
         let hello_tx = source.hello_tx.clone();
         let worker_status = self.worker_status.clone();
         let status_tx = self.status_tx.clone();
+        let kept = self.kept.clone();
+        let mut media_wanted = source.media_wanted.subscribe();
         let mut reaper = IdleReaper {
             sources: self.active_sources.clone(),
             grace: self.config.secondary_idle_grace,
@@ -843,6 +869,8 @@ impl SourceRouter {
             let mut idle_tick = tokio::time::interval(
                 (reaper.grace / 2).clamp(Duration::from_millis(10), Duration::from_secs(1)),
             );
+
+            let mut connect_failed = false;
 
             // Outer loop: handles reconnection when the socket closes or errors
             loop {
@@ -863,6 +891,7 @@ impl SourceRouter {
 
                 match reader.connect().await {
                     Ok(()) => {
+                        connect_failed = false;
                         *source_for_task.active.write().await = true;
                         let _ = health_tx.send(ReaderHealth::Active);
                     }
@@ -871,15 +900,29 @@ impl SourceRouter {
                             "Stream socket not found for monitor {}, waiting to retry...",
                             monitor_id
                         );
-                        tokio::time::sleep(Duration::from_millis(config.reconnect_delay_ms * 5))
-                            .await;
+                        // A recording can open soon after the worker starts.
+                        let turns = if primary && kept.contains(&monitor_id) {
+                            1
+                        } else {
+                            5
+                        };
+                        tokio::time::sleep(Duration::from_millis(
+                            config.reconnect_delay_ms * turns,
+                        ))
+                        .await;
                         continue;
                     }
                     Err(e) => {
-                        error!(
-                            "Failed to connect stream socket for monitor {}: {}",
-                            monitor_id, e
-                        );
+                        // Once per outage: this retries every second, and a
+                        // worker that is down is the supervisor's to report.
+                        if !connect_failed {
+                            connect_failed = true;
+                            error!(
+                                "Failed to connect stream socket for monitor {}: {}; \
+                                 retrying until it is back",
+                                monitor_id, e
+                            );
+                        }
                         tokio::time::sleep(Duration::from_millis(config.reconnect_delay_ms)).await;
                         continue;
                     }
@@ -920,13 +963,40 @@ impl SourceRouter {
                 let mut audio_codec: Option<AudioCodec> = None;
                 let mut announced = false;
 
+                // What a zm-next worker sends us now: everything, until told
+                // otherwise. `None` for zmc, which takes no Subscribe.
+                let mut gets_media: Option<bool> = None;
+                let mut subscribe_seq = 0u32;
+
                 // Inner loop: read events until the socket closes or an
                 // unrecoverable error occurs. `select!` also drains queued
                 // control replies, writing them on this connection (biased so a
                 // pending id-assignment is flushed before the next read).
                 loop {
+                    let want_media = *media_wanted.borrow_and_update();
+                    if gets_media.is_some_and(|now| now != want_media) {
+                        gets_media = Some(want_media);
+                        if !want_media {
+                            let _ = keyframe_cache_tx.send(None);
+                        }
+                        let ask = serde_json::json!({
+                            "video": want_media, "audio": want_media, "events": true,
+                        });
+                        let msg = super::protocol::build_control_message(
+                            super::protocol::MSG_TYPE_SUBSCRIBE,
+                            subscribe_seq,
+                            ask.to_string().as_bytes(),
+                        );
+                        subscribe_seq = subscribe_seq.wrapping_add(1);
+                        if let Some(w) = writer.as_mut() {
+                            if let Err(e) = w.write_all(&msg).await {
+                                warn!("Monitor {}: subscribe failed: {}", monitor_id, e);
+                            }
+                        }
+                    }
                     tokio::select! {
                         biased;
+                        Ok(()) = media_wanted.changed() => {}
                         Some(bytes) = cmd_rx.recv() => {
                             if let Some(w) = writer.as_mut() {
                                 if let Err(e) = w.write_all(&bytes).await {
@@ -972,6 +1042,8 @@ impl SourceRouter {
                                 }));
                             }
                         }
+                        // Still on its way when it was turned off.
+                        Ok(SocketEvent::Video(_) | SocketEvent::Audio(_)) if !want_media => {}
                         Ok(SocketEvent::Video(packet)) => {
                             if !announced {
                                 announced = true;
@@ -1012,6 +1084,7 @@ impl SourceRouter {
                                 monitor_id, hello.state, hello.protocol.control
                             );
                             hello_seen.store(true, Ordering::Relaxed);
+                            gets_media = Some(true);
                             let change = worker_status
                                 .entry(monitor_id)
                                 .or_default()
@@ -1098,16 +1171,27 @@ impl SourceRouter {
             // Reached if the task is aborted — health_tx is dropped, signaling Stopped
         });
 
-        *source.reader_handle.write().await = Some(handle);
+        *handle_guard = Some(handle);
     }
 
-    /// Stop the reader for a monitor
+    /// Stop the reader for a monitor. A kept monitor's connection stays open
+    /// for its events; only the media stops.
     pub async fn stop_reader(&self, monitor_id: u32) -> Result<(), RouterError> {
         let source = self
             .active_sources
             .get(&(monitor_id, SourceStream::Primary))
             .ok_or(RouterError::SourceNotAvailable(monitor_id))?
             .clone();
+
+        source.media_wanted.send_replace(false);
+        if self.kept.contains(&monitor_id) {
+            source.keyframe_cache_tx.send_replace(None);
+            info!(
+                "Stopped media for monitor {}, still reading events",
+                monitor_id
+            );
+            return Ok(());
+        }
 
         let mut handle_guard = source.reader_handle.write().await;
         if let Some(handle) = handle_guard.take() {
@@ -1127,6 +1211,9 @@ impl SourceRouter {
             self.stop_reader(monitor_id).await?;
         }
 
+        if self.kept.contains(&monitor_id) {
+            return Ok(());
+        }
         self.active_sources.remove(&key);
         info!("Removed source for monitor {}", monitor_id);
         Ok(())
@@ -1219,19 +1306,25 @@ impl SourceRouter {
         self.webrtc_startup.get(&monitor_id).map(|t| t.clone())
     }
 
-    /// Whether a monitor's reader is already hot: the source exists and its
-    /// reader task is alive. Checked *before* `get_source` so the offer path can
-    /// report whether it paid a reader spin-up.
+    /// Whether a stream's reader is already hot: the source exists, its reader
+    /// task is alive and it is getting media. Checked *before* `get_source` so
+    /// the offer path can report whether it paid a reader spin-up.
     pub async fn is_reader_hot(&self, monitor_id: u32, stream: SourceStream) -> bool {
         let source = self
             .active_sources
             .get(&(monitor_id, stream))
             .map(|s| s.clone());
         match source {
-            Some(source) => {
-                let guard = source.reader_handle.read().await;
-                guard.as_ref().map(|h| !h.is_finished()).unwrap_or(false)
-            }
+            Some(source) => *source.media_wanted.borrow() && source.reader_alive().await,
+            None => false,
+        }
+    }
+
+    /// Whether the monitor's primary socket has a live reader, with or without
+    /// media.
+    async fn reader_alive(&self, monitor_id: u32) -> bool {
+        match self.get_existing_source(monitor_id) {
+            Some(source) => source.reader_alive().await,
             None => false,
         }
     }
@@ -1255,6 +1348,15 @@ impl SourceRouter {
         true
     }
 
+    /// Make sure something reads the monitor's socket, for its events and status.
+    /// Doesn't start media for a kept monitor, whose connection is open anyway.
+    pub async fn ensure_connected(&self, monitor_id: u32) -> bool {
+        if !self.kept.contains(&monitor_id) {
+            return self.ensure_warm(monitor_id).await;
+        }
+        self.is_available(monitor_id) && self.reader_alive(monitor_id).await
+    }
+
     /// Send an on-demand command (`snapshot_now`, `describe_now`) to a
     /// monitor's worker and wait up to `timeout` for its result EVENT's JSON
     /// detail. Starts the monitor's reader if it isn't running, and reuses its
@@ -1265,7 +1367,7 @@ impl SourceRouter {
         command: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, CommandError> {
-        if !self.ensure_warm(monitor_id).await {
+        if !self.ensure_connected(monitor_id).await {
             return Err(CommandError::NotConnected(monitor_id));
         }
         let source = self
@@ -1293,7 +1395,7 @@ impl SourceRouter {
         command: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, CommandError> {
-        if !self.ensure_warm(monitor_id).await {
+        if !self.ensure_connected(monitor_id).await {
             return Err(CommandError::NotConnected(monitor_id));
         }
         let source = self
@@ -1327,7 +1429,7 @@ impl SourceRouter {
         monitor_id: u32,
         timeout: Duration,
     ) -> Option<WorkerHello> {
-        if !self.ensure_warm(monitor_id).await {
+        if !self.ensure_connected(monitor_id).await {
             return None;
         }
         let mut rx = self.get_existing_source(monitor_id)?.hello_rx.clone();
@@ -1346,7 +1448,7 @@ impl SourceRouter {
         monitor_id: u32,
         timeout: Duration,
     ) -> Option<WorkerHello> {
-        if self.is_reader_hot(monitor_id, SourceStream::Primary).await {
+        if self.reader_alive(monitor_id).await {
             if let Some(source) = self.get_existing_source(monitor_id) {
                 if *source.reader_health_rx.borrow() == ReaderHealth::Active {
                     return self.worker_hello(monitor_id);
@@ -1364,6 +1466,38 @@ impl SourceRouter {
     /// Every worker status change, as it happens.
     pub fn subscribe_worker_status(&self) -> broadcast::Receiver<StatusChange> {
         self.status_tx.subscribe()
+    }
+
+    /// Keep a connection open to each zm-next worker in `monitors`, so its events
+    /// are read with nobody watching, and let go of any that is no longer listed.
+    /// It asks for media only while something else does. Safe to call again: it
+    /// restarts a reader that died.
+    pub async fn keep_events_for(&self, monitors: &[u32]) {
+        let dropped: Vec<u32> = self
+            .kept
+            .iter()
+            .map(|id| *id)
+            .filter(|id| !monitors.contains(id))
+            .collect();
+        for monitor_id in dropped {
+            self.kept.remove(&monitor_id);
+            let watched = self
+                .get_existing_source(monitor_id)
+                .is_some_and(|s| *s.media_wanted.borrow());
+            if !watched {
+                let _ = self.stop_reader(monitor_id).await;
+            }
+        }
+        for &monitor_id in monitors {
+            self.kept.insert(monitor_id);
+            // Not `create_source`: the worker's socket may not be there yet.
+            let source = self
+                .active_sources
+                .entry((monitor_id, SourceStream::Primary))
+                .or_insert_with(|| Arc::new(MonitorSource::new(monitor_id, SourceStream::Primary)))
+                .clone();
+            self.spawn_reader(&source).await;
+        }
     }
 
     /// Spawn the warm-keeper: every `interval` it re-ensures each monitor in
@@ -2512,6 +2646,231 @@ mod tests {
             .unwrap();
         assert_eq!(c.kind, "disconnected");
         assert_eq!(router.worker_status(40).unwrap().state, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A zm-next worker that says hello, then does what the test tells it, and
+    /// reports each Subscribe it gets as `(video, audio, events)`.
+    struct ScriptedWorker {
+        send: mpsc::Sender<Vec<u8>>,
+        subscribed: mpsc::Receiver<(bool, bool, bool)>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl ScriptedWorker {
+        fn spawn(path: std::path::PathBuf) -> Self {
+            use super::super::protocol::{parse_header, HEADER_SIZE};
+            use tokio::io::AsyncReadExt;
+
+            let listener = crate::util::uds::UnixListener::bind(&path).expect("bind worker");
+            let (send, mut to_send) = mpsc::channel::<Vec<u8>>(16);
+            let (sub_tx, subscribed) = mpsc::channel(16);
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (mut rd, mut wr) = tokio::io::split(stream);
+                let hello = br#"{"protocol":{"canonical":1,"control":1},
+                    "zm_next":{"version":"0.1.0","commit":"abc1234"},"monitor_id":50,
+                    "state":"running","plugins":[],"control_peer":true}"#;
+                wr.write_all(&encode_message(0x14, 2, 0, 0, 0, 0, hello))
+                    .await
+                    .unwrap();
+                let reads = tokio::spawn(async move {
+                    let mut head = [0u8; HEADER_SIZE];
+                    while rd.read_exact(&mut head).await.is_ok() {
+                        let header = parse_header(&head).unwrap();
+                        let mut body = vec![0u8; header.payload_len];
+                        rd.read_exact(&mut body).await.unwrap();
+                        assert_eq!(header.msg_type, 0x10, "only Subscribe is expected");
+                        let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let want = |k: &str| j[k].as_bool().unwrap();
+                        let _ = sub_tx
+                            .send((want("video"), want("audio"), want("events")))
+                            .await;
+                    }
+                });
+                while let Some(bytes) = to_send.recv().await {
+                    if wr.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                reads.abort();
+            });
+            Self {
+                send,
+                subscribed,
+                task,
+            }
+        }
+
+        async fn next_subscribe(&mut self) -> Option<(bool, bool, bool)> {
+            tokio::time::timeout(Duration::from_secs(3), self.subscribed.recv())
+                .await
+                .ok()
+                .flatten()
+        }
+
+        async fn detect(&self) {
+            use super::super::protocol::EVENT_DETECTION;
+            let ev = event_payload(EVENT_DETECTION, &tlv(0x10, br#"{"objects":[]}"#));
+            self.send
+                .send(encode_message(0x06, 2, 0, 0, 0, 0, &ev))
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn next_ingested(rx: &mut mpsc::Receiver<MonitorEventEnvelope>) -> Option<u32> {
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.monitor_id)
+    }
+
+    const EVENTS_ONLY: (bool, bool, bool) = (false, false, true);
+    const EVERYTHING: (bool, bool, bool) = (true, true, true);
+
+    /// Events must reach ingest whether or not anyone is watching, and an
+    /// always-on reader must not copy video all day.
+    #[tokio::test]
+    async fn a_kept_monitor_is_read_for_events_and_for_media_only_while_watched() {
+        let dir = test_sock_dir("router_kept");
+        let mut router = SourceRouter::from_zoneminder_config(test_zm_config(&dir));
+        let (tx, mut ingested) = mpsc::channel(8);
+        router.set_event_sink(tx);
+
+        // Kept from before the worker is up: nothing it says is missed.
+        router.keep_events_for(&[50]).await;
+        let mut worker = ScriptedWorker::spawn(dir.join("stream_50.sock"));
+        assert_eq!(worker.next_subscribe().await, Some(EVENTS_ONLY));
+        assert!(
+            !router.is_reader_hot(50, SourceStream::Primary).await,
+            "no media, so not warm"
+        );
+        worker.detect().await;
+        assert_eq!(next_ingested(&mut ingested).await, Some(50));
+
+        // A viewer arrives on the same connection.
+        let source = router.get_source(50).await.unwrap();
+        assert_eq!(worker.next_subscribe().await, Some(EVERYTHING));
+        assert!(router.is_reader_hot(50, SourceStream::Primary).await);
+
+        // The viewer leaves: media stops, events don't.
+        router.stop_reader(50).await.unwrap();
+        assert_eq!(worker.next_subscribe().await, Some(EVENTS_ONLY));
+        worker.detect().await;
+        assert_eq!(next_ingested(&mut ingested).await, Some(50));
+
+        // A snapshot timing out removes the source; that must not end it either.
+        router.remove_source(50).await.unwrap();
+        worker.detect().await;
+        assert_eq!(next_ingested(&mut ingested).await, Some(50));
+        assert!(Arc::ptr_eq(
+            &source,
+            &router.get_existing_source(50).unwrap()
+        ));
+
+        // Switched back to zmc: the connection is closed.
+        router.keep_events_for(&[]).await;
+        assert!(source.reader_handle.read().await.is_none());
+        worker.task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keeping a monitor is about its primary socket. A viewer of the secondary
+    /// stream gets media, doesn't start the primary's, and is let go when idle.
+    #[tokio::test]
+    async fn a_kept_monitors_secondary_stream_plays_and_is_reaped() {
+        let dir = test_sock_dir("rt_kept_sec");
+        let mut worker = ScriptedWorker::spawn(dir.join("stream_50.sock"));
+        let secondary = spawn_fake_zmc(
+            dir.join("stream_50_secondary.sock"),
+            connect_script(true),
+            false,
+        );
+        let mut router = secondary_router(&dir);
+        let (tx, mut ingested) = mpsc::channel(8);
+        router.set_event_sink(tx);
+        router.keep_events_for(&[50]).await;
+        assert_eq!(worker.next_subscribe().await, Some(EVENTS_ONLY));
+
+        let source = router.acquire(50, SourceStream::Secondary).await.unwrap();
+        assert_eq!(source.stream(), SourceStream::Secondary);
+        let mut cache = source.subscribe_keyframe_cache();
+        tokio::time::timeout(Duration::from_secs(3), cache.wait_for(Option::is_some))
+            .await
+            .expect("media on the secondary stream")
+            .unwrap();
+        assert!(router.is_reader_hot(50, SourceStream::Secondary).await);
+        assert!(!router.is_reader_hot(50, SourceStream::Primary).await);
+
+        drop((cache, source));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while router.is_reader_hot(50, SourceStream::Secondary).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the idle secondary reader ends");
+
+        // The primary outlives it, still for events only.
+        assert!(worker.subscribed.try_recv().is_err());
+        worker.detect().await;
+        assert_eq!(next_ingested(&mut ingested).await, Some(50));
+        worker.task.abort();
+        secondary.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A keyframe cached while someone watched is old by the next viewer.
+    #[tokio::test]
+    async fn a_kept_monitor_forgets_its_keyframe_when_the_last_viewer_leaves() {
+        let dir = test_sock_dir("router_kept_keyframe");
+        let router = SourceRouter::from_zoneminder_config(test_zm_config(&dir));
+        let worker = ScriptedWorker::spawn(dir.join("stream_50.sock"));
+        router.keep_events_for(&[50]).await;
+        let source = router.get_source(50).await.unwrap();
+        worker.send.send(connect_script(false)).await.unwrap();
+        let mut cache = source.subscribe_keyframe_cache();
+        tokio::time::timeout(Duration::from_secs(3), cache.wait_for(Option::is_some))
+            .await
+            .expect("keyframe cached while watched")
+            .unwrap();
+
+        router.stop_reader(50).await.unwrap();
+        assert!(source.cached_keyframe().is_none());
+        // Video still on its way when it was turned off must not refill it.
+        worker.send.send(connect_script(false)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(source.cached_keyframe().is_none());
+        worker.task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Commands and status need the connection, not the video.
+    #[tokio::test]
+    async fn asking_a_kept_worker_for_its_hello_does_not_start_media() {
+        let dir = test_sock_dir("router_kept_control");
+        let router = SourceRouter::from_zoneminder_config(test_zm_config(&dir));
+        let mut worker = ScriptedWorker::spawn(dir.join("stream_50.sock"));
+        router.keep_events_for(&[50]).await;
+        assert!(router
+            .wait_for_worker_hello(50, Duration::from_secs(3))
+            .await
+            .is_some());
+        assert_eq!(worker.next_subscribe().await, Some(EVENTS_ONLY));
+        assert!(router
+            .current_worker_hello(50, Duration::from_secs(1))
+            .await
+            .is_some());
+        router.ensure_connected(50).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), worker.subscribed.recv())
+                .await
+                .is_err(),
+            "nothing asked for media"
+        );
+        worker.task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
