@@ -181,8 +181,20 @@ fn validate_node(
     };
     // zm-core accepts only these node keys; `path` in particular would name a
     // library to load.
-    for key in obj.keys() {
-        if !matches!(
+    for (key, value) in obj {
+        if key == "worker_stream" {
+            if path.contains('.') {
+                errors.push(PathError::new(
+                    format!("{path}.{key}"),
+                    "only allowed on the input (top-level) node",
+                ));
+            } else if value.as_u64().is_none() {
+                errors.push(PathError::new(
+                    format!("{path}.{key}"),
+                    "must be an integer >= 0",
+                ));
+            }
+        } else if !matches!(
             key.as_str(),
             "id" | "kind" | "cfg" | "config" | "children" | "queue_depth"
         ) {
@@ -743,6 +755,29 @@ mod tests {
                 "plugins[2].kind",
             ],
             "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn worker_stream_is_a_stream_id_on_the_input_node() {
+        let mut p = doc_pipeline();
+        p["plugins"][0]["children"][1]["cfg"] = json!({});
+        p["plugins"][0]["worker_stream"] = json!(0);
+        let check = |p: &Value| {
+            validate_graph_with_schemas(p, &schemas(), SecretRule::ReferenceOnly)
+                .into_iter()
+                .map(|e| e.path)
+                .collect::<Vec<_>>()
+        };
+        assert!(check(&p).is_empty());
+        p["plugins"][0]["worker_stream"] = json!("main");
+        p["plugins"][0]["children"][0]["worker_stream"] = json!(0);
+        assert_eq!(
+            check(&p),
+            [
+                "plugins[0].worker_stream",
+                "plugins[0].children[0].worker_stream"
+            ]
         );
     }
 

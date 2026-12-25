@@ -334,3 +334,42 @@ async fn a_camera_is_captured_without_the_shared_inference_daemon() {
     assert!(endpoint.is_some_and(|e| e.ends_with("zm_infer_gpu0.sock")));
     rig.finish().await;
 }
+
+/// A camera with a sub stream is opened twice: recorded from one, watched from
+/// the other. Edits to the monitor's `SecondPath` reach the worker.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_second_path_is_captured_for_detection() {
+    let rig = Rig::new("worker_substream", |_| {}).await;
+    rig.enable().await;
+    let one = rig.pipeline(0).await;
+    let capture = &one["plugins"][0];
+    assert_eq!(capture["cfg"]["streams"].as_array().unwrap().len(), 1);
+    assert!(capture.get("worker_stream").is_none(), "{one}");
+
+    let path = format!("/monitors/{}", rig.monitor);
+    let second = "rtsp://viewer:p%40ss@camera.invalid/sub";
+    rig.send(Method::PATCH, &path, json!({ "second_path": second }))
+        .await;
+    let two = rig.pipeline(1).await;
+    let capture = &two["plugins"][0];
+    let sub = &capture["cfg"]["streams"][1];
+    assert_eq!(sub["stream_id"], 1);
+    assert_eq!(sub["url"], "rtsp://camera.invalid/sub");
+    assert_eq!(sub["username"], "viewer");
+    assert_eq!(sub["password"], "p@ss");
+    assert_eq!(capture["worker_stream"], 0);
+    assert!(detector(&two)["cfg"].get("stream_filter").is_none());
+
+    // The capture plugin only opens RTSP.
+    rig.send(
+        Method::PATCH,
+        &path,
+        json!({ "second_path": "http://camera.invalid/sub.mjpg" }),
+    )
+    .await;
+    let http = rig.pipeline(2).await;
+    let streams = http["plugins"][0]["cfg"]["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1, "{http}");
+    rig.finish().await;
+}
