@@ -110,11 +110,10 @@ pub async fn delete(state: &AppState, monitor_id: u32, scope: &MonitorScope) -> 
     Ok(())
 }
 
-/// "Make this monitor zm-next": set `UseZmNext=1` and, if it has no stored graph
-/// yet, materialize the default processing graph so it behaves like the legacy
-/// default until edited. Best-effort restarts the worker. Reversible via
-/// [`disable_zmnext`]. Errors if the `UseZmNext` column is absent (the ZoneMinder
-/// fork migration is required).
+/// "Make this monitor zm-next": switch it on in `zmnext_monitor` and, if it has
+/// no stored graph yet, materialize the default processing graph so it behaves
+/// like the legacy default until edited. Best-effort restarts the worker.
+/// Reversible via [`disable_zmnext`].
 pub async fn enable_zmnext(
     state: &AppState,
     monitor_id: u32,
@@ -140,14 +139,8 @@ pub async fn enable_zmnext(
             )));
         }
     }
-    crate::repo::monitors::set_use_zmnext(state.db(), monitor_id, true)
-        .await
-        .map_err(|e| {
-            AppError::BadRequestError(format!(
-                "could not set UseZmNext for monitor {monitor_id} \
-                 (the ZoneMinder fork migration adding this column may be required): {e}"
-            ))
-        })?;
+    repo::zmnext_monitor::set_enabled(state.db(), monitor_id, true, crate::util::time::utc_now())
+        .await?;
 
     // Seed a default graph only if one doesn't already exist (re-enabling keeps
     // any previously configured graph).
@@ -169,7 +162,7 @@ pub async fn enable_zmnext(
     Ok(MonitorPipelineResponse::from(row))
 }
 
-/// Revert a monitor from zm-next: clear `UseZmNext` so legacy zmc/zma resume. The
+/// Revert a monitor from zm-next: switch it off so legacy zmc/zma resume. The
 /// stored graph is kept (dormant) so re-enabling restores the configuration.
 pub async fn disable_zmnext(
     state: &AppState,
@@ -177,13 +170,8 @@ pub async fn disable_zmnext(
     scope: &MonitorScope,
 ) -> AppResult<()> {
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
-    crate::repo::monitors::set_use_zmnext(state.db(), monitor_id, false)
-        .await
-        .map_err(|e| {
-            AppError::BadRequestError(format!(
-                "could not clear UseZmNext for monitor {monitor_id}: {e}"
-            ))
-        })?;
+    repo::zmnext_monitor::set_enabled(state.db(), monitor_id, false, crate::util::time::utc_now())
+        .await?;
     reload_worker(state, monitor_id).await;
     Ok(())
 }
@@ -196,7 +184,7 @@ pub async fn worker_status(
 ) -> AppResult<crate::dto::response::monitor_pipeline::ZmNextWorkerStatusResponse> {
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
     let use_zmnext = state.config.zmnext.enabled
-        && crate::repo::monitors::use_zmnext(state.db(), monitor_id).await;
+        && repo::zmnext_monitor::is_enabled(state.db(), monitor_id).await;
     let worker = match &state.daemon_manager {
         Some(mgr) => mgr.zmnext_worker_status(monitor_id).await.map(Into::into),
         None => None,

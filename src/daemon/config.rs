@@ -177,6 +177,18 @@ impl DaemonConfig {
         }
         preferred
     }
+
+    /// Where a zm-next binary named in config (`[zmnext.worker].binary`) would
+    /// be run from: the path itself when absolute, otherwise looked up like
+    /// any other daemon.
+    pub fn resolve_worker_binary(&self, binary: &str) -> PathBuf {
+        let configured = Path::new(binary);
+        if configured.is_absolute() {
+            configured.to_path_buf()
+        } else {
+            self.resolve_daemon_path(binary)
+        }
+    }
 }
 
 /// Where ZoneMinder's Perl scripts live, by distribution.

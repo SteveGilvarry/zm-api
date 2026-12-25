@@ -106,12 +106,13 @@ documented in [Replacing the Perl maintenance daemons](maintenance.md).
 
 ### zm-next workers
 
-A monitor with `UseZmNext` set captures through a zm-next worker (`zm-core`)
-instead of `zmc`. zm-api doesn't assume zm-next is installed:
+A monitor switched to zm-next (`POST /api/v3/monitors/{id}/zmnext`) captures
+through a zm-next worker (`zm-core`) instead of `zmc`. The switch is kept in
+zm-api's own `zmnext_monitor` table, so ZoneMinder's schema needs no change. zm-api doesn't assume zm-next is installed:
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `zmnext.enabled` | `"auto"` | `"auto"` turns zm-next on when ZoneMinder's schema has the `Monitors.UseZmNext` column; `true` or `false` overrides that |
+| `zmnext.enabled` | `"auto"` | `"auto"` turns zm-next on when the worker binary is installed; `true` or `false` overrides that |
 | `zmnext.worker.binary` | `zm-core` | The worker executable: an absolute path, or a name looked up like the other daemons. Its directory must contain the `plugins/` it loads |
 
 zm-api supervises workers the way it supervises `zmc`, and the way zmdc.pl

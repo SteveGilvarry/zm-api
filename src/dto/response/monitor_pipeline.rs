@@ -44,7 +44,7 @@ impl From<monitor_pipeline::Model> for MonitorPipelineResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ZmNextWorkerStatusResponse {
     pub monitor_id: u32,
-    /// `UseZmNext` is set and `[zmnext].enabled` is on.
+    /// The monitor is switched to zm-next and `[zmnext].enabled` is on.
     pub use_zmnext: bool,
     /// zm-api supervises daemons on this server (not passive mode).
     pub supervised: bool,
