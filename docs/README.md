@@ -1,7 +1,7 @@
 # zm-api Plans & Docs Index
 
 > **Looking for user documentation?** It lives at
-> **<https://stevegilvarry.github.io/zm-api/>** — install, configuration,
+> **<https://zoneminder.com/zm-api/>** — install, configuration,
 > deployment architecture, TLS, passive/takeover mode, and a browsable API
 > reference. Source in [`book/`](../book/).
 >

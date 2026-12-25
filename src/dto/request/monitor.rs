@@ -59,6 +59,15 @@ pub fn is_safe_url_component(value: &str, _ctx: &()) -> garde::Result {
     Ok(())
 }
 
+/// A camera's host name or address, which zmc connects to as the server.
+pub fn is_safe_camera_host(value: &str, ctx: &()) -> garde::Result {
+    is_safe_url_component(value, ctx)?;
+    if crate::util::net_guard::names_metadata_service(value) {
+        return Err(garde::Error::new("must not name a cloud metadata service"));
+    }
+    Ok(())
+}
+
 // Stricter rules for fields that take a full URL (currently only `onvif_url`).
 // In addition to the component-level checks, restrict the scheme to the small
 // set that makes sense for a network camera, blocking SSRF gadgets like
@@ -82,6 +91,10 @@ pub fn is_safe_onvif_url(value: &str, ctx: &()) -> garde::Result {
 /// commands and builds an ffmpeg command line from `ffmpeg:` ones.
 const CAPTURE_SCHEMES: &[&str] = &[
     "rtsp", "rtsps", "rtmp", "rtmps", "http", "https", "udp", "tcp", "rtp", "srt", "mmsh",
+    // Reolink cameras that speak only Baichuan: zmneolink.pl turns the path into
+    // an RTSP address on this host (ZoneMinder 1.39.62). It quotes what it takes
+    // from the path, and go2rtc has no such source, so nothing in it runs.
+    "neolink",
 ];
 
 /// A camera source path: empty, a local path (`File` and `Remote` monitors), or
@@ -105,7 +118,7 @@ pub fn is_safe_capture_path(value: &str, ctx: &()) -> garde::Result {
             Ok(())
         }
         _ => Err(garde::Error::new(
-            "must be a local path or a URL with one of: rtsp, rtsps, rtmp, rtmps, http, https, udp, tcp, rtp, srt, mmsh",
+            "must be a local path or a URL with one of: rtsp, rtsps, rtmp, rtmps, http, https, udp, tcp, rtp, srt, mmsh, neolink",
         )),
     }
 }
@@ -322,7 +335,7 @@ pub struct CreateMonitorRequest {
 
     // DB column `Host` is varchar(64).
     #[garde(inner(length(max = 64)))]
-    #[garde(inner(custom(is_safe_url_component)))]
+    #[garde(inner(custom(is_safe_camera_host)))]
     pub host: Option<String>,
 
     // DB column `Port` is varchar(8).
@@ -631,6 +644,12 @@ pub struct CreateMonitorRequest {
     /// or answering ONVIF while go2rtc holds the audio backchannel open.
     #[garde(inner(range(min = 0, max = 1)))]
     pub go2rtc_disable_back_channel: Option<i8>,
+    /// Pin the monitor's capture, decoder, analysis and event threads to the
+    /// CPUs that share a cache with its capture thread (ZoneMinder 1.39.62,
+    /// default off). Helps on large servers with several CPU sockets, and can
+    /// lower the frame rate on ordinary ones.
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub cpu_affinity: Option<i8>,
     /// Stamp events with wall-clock rather than stream timestamps.
     #[garde(inner(range(min = 0, max = 1)))]
     pub wall_clock_timestamps: Option<i8>,
@@ -813,6 +832,7 @@ impl Default for CreateMonitorRequest {
             recording: Some(Recording::Always),
             go2rtc_enabled: None,
             go2rtc_disable_back_channel: None,
+            cpu_affinity: None,
             wall_clock_timestamps: None,
             default_player: None,
             encoder_hw_accel_name: None,
@@ -984,7 +1004,7 @@ pub struct UpdateMonitorRequest {
     pub method: Option<String>,
 
     #[garde(inner(length(max = 64)))]
-    #[garde(inner(custom(is_safe_url_component)))]
+    #[garde(inner(custom(is_safe_camera_host)))]
     pub host: Option<String>,
 
     #[garde(inner(length(max = 8)))]
@@ -1284,6 +1304,12 @@ pub struct UpdateMonitorRequest {
     /// or answering ONVIF while go2rtc holds the audio backchannel open.
     #[garde(inner(range(min = 0, max = 1)))]
     pub go2rtc_disable_back_channel: Option<i8>,
+    /// Pin the monitor's capture, decoder, analysis and event threads to the
+    /// CPUs that share a cache with its capture thread (ZoneMinder 1.39.62,
+    /// default off). Helps on large servers with several CPU sockets, and can
+    /// lower the frame rate on ordinary ones.
+    #[garde(inner(range(min = 0, max = 1)))]
+    pub cpu_affinity: Option<i8>,
     /// Stamp events with wall-clock rather than stream timestamps.
     #[garde(inner(range(min = 0, max = 1)))]
     pub wall_clock_timestamps: Option<i8>,
@@ -1368,6 +1394,7 @@ mod validator_tests {
             "RTSPS://cam.example/live",
             "http://10.0.0.5/mjpg/video.mjpg",
             "/axis-cgi/mjpg/video.cgi",
+            "neolink://10.0.0.5:9000/sub?channel=1",
             "/var/lib/zm/sample.mp4",
         ] {
             assert!(is_safe_capture_path(good, &()).is_ok(), "{good}");
@@ -1642,5 +1669,26 @@ mod alarm_request_tests {
     fn oversized_cause_or_text_is_still_refused() {
         assert!(on(&"a".repeat(1025), "x").validate().is_err());
         assert!(on("x", &"b".repeat(4097)).validate().is_err());
+    }
+
+    #[test]
+    fn a_monitors_host_cannot_be_a_metadata_service() {
+        let create = |host: &str| {
+            let body = serde_json::json!({ "host": host });
+            serde_json::from_value::<super::UpdateMonitorRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert!(create("192.168.1.10").is_ok());
+        assert!(create("cam.lan").is_ok());
+        assert!(create("").is_ok());
+        for host in [
+            "169.254.169.254",
+            "metadata.google.internal",
+            "a:b@169.254.169.254",
+        ] {
+            assert!(create(host).is_err(), "{host}");
+            assert!(super::is_safe_camera_host(host, &()).is_err(), "{host}");
+        }
     }
 }

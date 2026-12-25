@@ -50,15 +50,15 @@ pub async fn list_configs(
     Ok(Json(PaginatedConfigsResponse::from(result)))
 }
 
-/// A `Private` option's value (`ZM_AUTH_HASH_SECRET` signs tokens) is for
-/// System editors only, as ZoneMinder's Options page shows it (#184,
-/// ZoneMinder GHSA-7g3f-93q8-fhwj).
+/// A `Private` option's value (`ZM_AUTH_HASH_SECRET` signs tokens), or any
+/// other password's, is for System editors only, as ZoneMinder's Options page
+/// shows it (#184, ZoneMinder GHSA-7g3f-93q8-fhwj).
 fn can_see_private(claims: &UserClaims) -> bool {
     claims.perms.level(Feature::System) >= Level::Edit
 }
 
 fn mask_private(c: &mut ConfigResponse) {
-    if c.private != 0 {
+    if service::config::is_secret(&c.name, &c.r#type, c.private) {
         c.value = String::new();
     }
 }
@@ -142,4 +142,34 @@ pub async fn update_config(
     info!("Update config {}", name);
     let updated = service::config::update_value(&state, &name, req).await?;
     Ok(Json(updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::service::config::is_secret;
+
+    /// ZoneMinder marks only some of its passwords `Private`.
+    #[test]
+    fn passwords_are_secret_whether_marked_or_not() {
+        for name in [
+            "ZM_AUTH_HASH_SECRET",
+            "ZM_UPLOAD_PASS",
+            "ZM_MQTT_PASSWORD",
+            "ZM_JANUS_SECRET",
+            "ZM_OPT_GEOLOCATION_ACCESS_TOKEN",
+            "ZM_OPT_GOOG_RECAPTCHA_SECRETKEY",
+        ] {
+            assert!(is_secret(name, "string", 0), "{name}");
+        }
+        for name in [
+            "ZM_PASSWORD_MIN_LENGTH",
+            "ZM_UPLOAD_FTP_PASSIVE",
+            "ZM_OPT_GOOG_RECAPTCHA_SITEKEY",
+            "ZM_OPT_USE_AUTH",
+        ] {
+            assert!(!is_secret(name, "string", 0), "{name}");
+        }
+        assert!(is_secret("ZM_ANYTHING", "string", 1));
+        assert!(is_secret("ZM_ANYTHING", "password", 0));
+    }
 }

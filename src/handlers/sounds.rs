@@ -78,7 +78,8 @@ fn content_type(file: &FsPath) -> &'static str {
 /// - A file from ZoneMinder's sounds directory (`ZM_DIR_SOUNDS`), for the
 ///   watch page to play on alarm when `ZM_WEB_SOUND_ON_ALARM` is on; the
 ///   option `ZM_WEB_ALARM_SOUND` names the file.
-/// - Takes `?token=` as well as the header, so an `<audio>` element can load it.
+/// - Takes a media token (`?st=`) or `?token=` as well as the header, so an
+///   `<audio>` element can load it.
 #[utoipa::path(
     get,
     path = "/api/v3/system/sounds/{name}",

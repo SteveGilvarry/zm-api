@@ -10,6 +10,7 @@ use crate::dto::request::notifications::{CreateNotificationRequest, UpdateNotifi
 use crate::dto::response::notifications::NotificationResponse;
 use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
+use crate::service::monitor_acl::MonitorScope;
 use crate::service::notifications::{self as svc, Caller};
 use crate::util::authz::{Feature, Level};
 use crate::util::claim::UserClaims;
@@ -79,11 +80,12 @@ pub async fn get_notification(
 )]
 pub async fn create_notification(
     State(state): State<AppState>,
+    scope: MonitorScope,
     Extension(claims): Extension<UserClaims>,
     Json(req): Json<CreateNotificationRequest>,
 ) -> AppResult<(StatusCode, Json<NotificationResponse>)> {
     req.validate().map_err(AppError::InvalidInputError)?;
-    let (created, body) = svc::upsert(&state, caller(&claims), req).await?;
+    let (created, body) = svc::upsert(&state, caller(&claims), &scope, req).await?;
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -111,12 +113,15 @@ pub async fn create_notification(
 )]
 pub async fn update_notification(
     State(state): State<AppState>,
+    scope: MonitorScope,
     Extension(claims): Extension<UserClaims>,
     Path(id): Path<u32>,
     Json(req): Json<UpdateNotificationRequest>,
 ) -> AppResult<Json<NotificationResponse>> {
     req.validate().map_err(AppError::InvalidInputError)?;
-    Ok(Json(svc::update(&state, caller(&claims), id, req).await?))
+    Ok(Json(
+        svc::update(&state, caller(&claims), &scope, id, req).await?,
+    ))
 }
 
 /// Remove a push registration

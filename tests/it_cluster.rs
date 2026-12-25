@@ -402,7 +402,7 @@ async fn a_single_server_install_relays_nothing() {
 /// What each server re-reads to learn of a logout another server handled.
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
-async fn token_floors_lists_only_users_who_have_one() {
+async fn accounts_carry_their_token_floors() {
     use common::fixtures::insert_user_with_id;
     use sea_orm::EntityTrait;
     use zm_api::entity::users;
@@ -426,10 +426,11 @@ async fn token_floors_lists_only_users_who_have_one() {
     row.token_min_expiry = Set(1_800_000_000);
     row.update(&app.db).await.expect("set floor");
 
-    let floors = zm_api::repo::users::token_floors(&app.db).await.unwrap();
+    let accounts = zm_api::repo::users::accounts(&app.db).await.unwrap();
 
-    assert!(floors.contains(&(REVOKED, 1_800_000_000)));
-    assert!(!floors.iter().any(|(uid, _)| *uid == CLEAN));
+    let floor = |uid| accounts.iter().find(|a| a.id == uid).unwrap().token_floor;
+    assert_eq!(floor(REVOKED), 1_800_000_000);
+    assert_eq!(floor(CLEAN), 0);
 }
 
 /// Server 2 as a real zm-api: the same router, on a real socket, counting

@@ -131,6 +131,11 @@ done
 # ---------------------------------------------------------------------------
 socks_dir="$(zm_conf ZM_PATH_SOCKS)"
 socks_dir="${socks_dir:-/run/zm}"
+# The path goes into a command line that systemd runs as root.
+if [[ ! "$socks_dir" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
+  echo "zm-api: ignoring ZM_PATH_SOCKS=${socks_dir}: not a plain absolute path" >&2
+  socks_dir="/run/zm"
+fi
 
 install -d -m 0755 "$DROPIN_DIR"
 tmp="$(mktemp "${DROPIN}.XXXXXX")"
@@ -153,9 +158,14 @@ mv -f "$tmp" "$DROPIN"
 # ---------------------------------------------------------------------------
 # 4. State and log directories. systemd re-owns both on start (StateDirectory,
 #    LogsDirectory); doing it here too covers a start outside systemd.
+#
+#    What is inside them belongs to the service account, which could have put
+#    a symlink there. Root therefore only makes the two directories, whose
+#    parents are its own, and never writes, chmods or follows anything below:
+#    the account does that itself, in section 5.
 # ---------------------------------------------------------------------------
-install -d -o "$svc_user" -g "$svc_group" -m 0750 "$STATE_DIR" "$KEY_DIR" "$LOG_DIR"
-chown -R "$svc_user:$svc_group" "$STATE_DIR" "$LOG_DIR"
+install -d -o "$svc_user" -g "$svc_group" -m 0750 "$STATE_DIR" "$LOG_DIR"
+chown -hR "$svc_user:$svc_group" "$STATE_DIR" "$LOG_DIR"
 
 # ---------------------------------------------------------------------------
 # 4b. prod.toml and zm-api.env are where an operator puts the database
@@ -171,21 +181,27 @@ for f in prod.toml zm-api.env; do
 done
 
 # ---------------------------------------------------------------------------
-# 5. JWT signing keys, generated once and never overwritten.
+# 5. JWT signing keys, generated once and never overwritten. Made by the
+#    service account, not root: see section 4.
 # ---------------------------------------------------------------------------
 if command -v openssl >/dev/null 2>&1; then
-  for name in access refresh; do
-    priv="${KEY_DIR}/private_${name}_rsa_key.pem"
-    pub="${KEY_DIR}/public_${name}_rsa_key.pem"
-    if [[ ! -f "$priv" || ! -f "$pub" ]]; then
-      (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-        -out "$priv" 2>/dev/null)
-      openssl rsa -in "$priv" -pubout -out "$pub" 2>/dev/null
-      chown "$svc_user:$svc_group" "$priv" "$pub"
-      chmod 600 "$priv"
-      chmod 644 "$pub"
-    fi
-  done
+  if ! (cd / && runuser -u "$svc_user" -- /bin/sh -euc '
+    umask 077
+    mkdir -p "$1"
+    chmod 0750 "$1"
+    for name in access refresh; do
+      priv="$1/private_${name}_rsa_key.pem"
+      pub="$1/public_${name}_rsa_key.pem"
+      if [ ! -f "$priv" ] || [ ! -f "$pub" ]; then
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$priv" 2>/dev/null
+        openssl rsa -in "$priv" -pubout -out "$pub" 2>/dev/null
+        chmod 600 "$priv"
+        chmod 644 "$pub"
+      fi
+    done' sh "$KEY_DIR"); then
+    echo "zm-api: ${svc_user} could not create the JWT keys in ${KEY_DIR}" >&2
+    exit 1
+  fi
 else
   echo "zm-api: openssl not found. Generate JWT keys in ${KEY_DIR} before starting" >&2
 fi

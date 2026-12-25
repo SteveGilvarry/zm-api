@@ -29,6 +29,7 @@ subst() {
   sed -e "s|@VERSION@|$version|g" \
       -e "s|@OPT_FFMPEG@|yes|g" \
       -e "s|@PATH_FFMPEG@|/usr/bin/ffmpeg|g" \
+      -e "s|@ZM_PATH_NEOLINK@|/usr/bin/neolink|g" \
       -e "s|@ZM_CONFIG_SUBDIR@|/etc/zm/conf.d|g" \
       -e "s|@ZM_CONTENTDIR@|/var/cache/zoneminder|g" \
       -e "s|@ZM_FONTDIR@|/usr/share/zoneminder/fonts|g" \

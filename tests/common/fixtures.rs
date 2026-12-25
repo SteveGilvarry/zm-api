@@ -103,6 +103,31 @@ pub async fn delete_storage(db: &DatabaseConnection, id: u16) -> Result<(), DbEr
     Ok(())
 }
 
+/// Move `Users`' automatic ids above every id a test sets itself.
+///
+/// The database hands out the id after the highest one it has seen. Without
+/// this, a user made through the API just after a test inserted 990781 gets
+/// 990782, and the test that owns 990782 then deletes or disables it.
+async fn keep_automatic_ids_clear_of_fixed_ones(db: &DatabaseConnection) -> Result<(), DbErr> {
+    const ABOVE_FIXED_IDS: u32 = 1_000_000_000;
+    static DONE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    DONE.get_or_try_init(|| async {
+        UserEntity::delete_by_id(ABOVE_FIXED_IDS).exec(db).await?;
+        UserActiveModel {
+            id: Set(ABOVE_FIXED_IDS),
+            username: Set(unique_name("AboveFixedIds")),
+            password: Set(String::new()),
+            ..Default::default()
+        }
+        .insert(db)
+        .await?;
+        UserEntity::delete_by_id(ABOVE_FIXED_IDS).exec(db).await?;
+        Ok(())
+    })
+    .await
+    .copied()
+}
+
 /// Insert a `Users` row with an explicit id.
 ///
 /// Row-level ACL tests reference a fixed user id; the `Monitors_Permissions`
@@ -112,6 +137,7 @@ pub async fn insert_user_with_id(
     user_id: u32,
     label: &str,
 ) -> Result<(), DbErr> {
+    keep_automatic_ids_clear_of_fixed_ones(db).await?;
     // Idempotent: clear any row left behind by a previously failed run.
     UserEntity::delete_by_id(user_id).exec(db).await?;
     UserActiveModel {

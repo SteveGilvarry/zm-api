@@ -21,6 +21,7 @@ use super::rtp::{interleave, rtp_timestamp, Packetizer};
 use super::sdp;
 use crate::streaming::live::webrtc::AccessUnitAssembler;
 use crate::streaming::source::media::{VideoCodec, VideoPacket};
+use crate::streaming::source::SourceStream;
 
 /// A checked signed link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,13 @@ pub trait Backend: Clone + Send + Sync + 'static {
         monitor_id: u32,
     ) -> impl Future<Output = Result<Grant, u16>> + Send;
 
-    fn open(&self, monitor_id: u32) -> impl Future<Output = Result<Media, u16>> + Send;
+    /// Open the monitor's video. `stream` is the stream the link asked
+    /// for, and the backend may serve the primary when there is no other.
+    fn open(
+        &self,
+        monitor_id: u32,
+        stream: SourceStream,
+    ) -> impl Future<Output = Result<Media, u16>> + Send;
 
     /// How often a playing stream's link is checked again.
     fn reauth_interval(&self) -> Duration {
@@ -61,6 +68,11 @@ pub trait Backend: Clone + Send + Sync + 'static {
     /// deadline anyone could hold every slot.
     fn auth_deadline(&self) -> Duration {
         Duration::from_secs(15)
+    }
+
+    /// How long a client may go without taking what it is sent.
+    fn write_timeout(&self) -> Duration {
+        Duration::from_secs(20)
     }
 }
 
@@ -87,16 +99,22 @@ where
     let mut rd = BufReader::new(rd);
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE);
     let closed = Arc::new(Notify::new());
+    let write_timeout = backend.write_timeout();
     let writer = tokio::spawn({
         let closed = closed.clone();
         async move {
             let mut wr = wr;
             while let Some(bytes) = rx.recv().await {
-                if wr.write_all(&bytes).await.is_err() {
-                    break;
+                // A client that has stopped reading would otherwise hold the
+                // connection for ever, with this end waiting to answer it.
+                match tokio::time::timeout(write_timeout, wr.write_all(&bytes)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => break,
                 }
             }
-            let _ = wr.shutdown().await;
+            // So a send that is waiting for room in the queue fails.
+            drop(rx);
+            let _ = tokio::time::timeout(write_timeout, wr.shutdown()).await;
             closed.notify_one();
         }
     });
@@ -106,15 +124,21 @@ where
     loop {
         let wait = if conn.playing.is_some() {
             Duration::from_secs(24 * 60 * 60)
-        } else if conn.bound.is_none() {
+        } else if let Some(bound) = &conn.bound {
+            // Keepalives don't hold a slot past the link's own end.
+            let left = bound.grant.exp - crate::util::time::unix_now();
+            if left <= 0 {
+                debug!("rtsp {peer}: the link expired");
+                break;
+            }
+            IDLE_TIMEOUT.min(Duration::from_secs(left as u64))
+        } else {
             let left = auth_by.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 debug!("rtsp {peer}: no working link in time");
                 break;
             }
             IDLE_TIMEOUT.min(left)
-        } else {
-            IDLE_TIMEOUT
         };
         let next = tokio::select! {
             r = tokio::time::timeout(wait, message::read(&mut rd)) => r,
@@ -224,7 +248,13 @@ impl<B: Backend> Conn<B> {
                 return Err(403);
             }
         }
-        match &target.token {
+        // A request without the link's token goes by the one the connection was
+        // bound with, checked again: it may have been revoked since.
+        let token = target
+            .token
+            .clone()
+            .or_else(|| self.bound.as_ref().map(|b| b.token.clone()));
+        match &token {
             Some(token) => match self.backend.authorize(token, target.monitor_id).await {
                 Ok(grant) => {
                     self.bound = Some(Bound {
@@ -243,24 +273,23 @@ impl<B: Backend> Conn<B> {
                     Err(code)
                 }
             },
-            None if self.bound.is_some() => Ok(target),
             None => Err(401),
         }
     }
 
-    async fn ensure_media(&mut self, monitor_id: u32) -> Result<(), u16> {
+    async fn ensure_media(&mut self, target: &Target) -> Result<(), u16> {
         if self.media.is_none() {
-            self.media = Some(self.backend.open(monitor_id).await?);
+            self.media = Some(self.backend.open(target.monitor_id, target.stream).await?);
         }
         Ok(())
     }
 
     async fn describe(&mut self, req: &Request) -> Result<Response, u16> {
         let target = self.authorize(req).await?;
-        self.ensure_media(target.monitor_id).await?;
+        self.ensure_media(&target).await?;
         let bound = self.bound.as_ref().expect("authorized");
         let media = self.media.as_ref().expect("opened");
-        let track = track_url(&bound.origin, bound.monitor_id, &bound.token);
+        let track = track_url(&bound.origin, bound.monitor_id, &bound.token, target.stream);
         let body = sdp::describe(bound.monitor_id, media.codec, &media.keyframe, &track);
         Ok(Response::new(200)
             .header("Content-Base", req.url.clone())
@@ -274,7 +303,7 @@ impl<B: Backend> Conn<B> {
         let target = self.authorize(req).await?;
         let transport = req.header("Transport").ok_or(461u16)?;
         let channel = tcp_channel(transport).ok_or(461u16)?;
-        self.ensure_media(target.monitor_id).await?;
+        self.ensure_media(&target).await?;
         let setup = Setup {
             channel,
             ssrc: rand::random(),
@@ -306,7 +335,7 @@ impl<B: Backend> Conn<B> {
         }
         let bound = self.bound.as_ref().expect("authorized");
         let setup = self.setup.as_ref().expect("set up");
-        let track = track_url(&bound.origin, bound.monitor_id, &bound.token);
+        let track = track_url(&bound.origin, bound.monitor_id, &bound.token, target.stream);
         let base_rtp: u32 = rand::random();
         let rtp_info = format!("url={track};seq={};rtptime={base_rtp}", setup.first_seq);
         if self.playing.is_none() {
@@ -351,6 +380,12 @@ fn tcp_channel(transport: &str) -> Option<u8> {
     })
 }
 
+/// A step back this large is a new clock: zmc's starts again at zero when the
+/// camera reconnects. Frames sent out of display order step back by less.
+const CLOCK_RESTART_US: i64 = 1_000_000;
+/// The gap between the last frame of the old clock and the first of the new.
+const RESUME_GAP_US: i64 = 40_000;
+
 #[allow(clippy::too_many_arguments)]
 async fn stream<B: Backend>(
     backend: B,
@@ -364,10 +399,17 @@ async fn stream<B: Backend>(
     tx: mpsc::Sender<Vec<u8>>,
     closed: Arc<Notify>,
 ) {
-    let first_us = media.keyframe_us;
+    let joined_us = media.keyframe_us;
+    let mut first_us = joined_us;
+    let mut last_us = joined_us;
     // Send a whole access unit, or `false` when the client is gone or too
     // slow (the rest of the frame is dropped).
     let mut send = |au: &[u8], ts_us: i64| -> Result<(), bool> {
+        // Carry on from the last frame when the source's clock restarts.
+        if ts_us < last_us - CLOCK_RESTART_US {
+            first_us = ts_us - (last_us - first_us) - RESUME_GAP_US;
+        }
+        last_us = ts_us;
         let ts = rtp_timestamp(base_rtp, first_us, ts_us);
         for pkt in packetizer.packetize(au, ts) {
             match tx.try_send(interleave(channel, &pkt)) {
@@ -381,6 +423,10 @@ async fn stream<B: Backend>(
 
     let mut assembler = AccessUnitAssembler::new();
     let mut need_keyframe = false;
+    // `packets` was subscribed before the keyframe was read. The first viewer
+    // of a stream waits for that keyframe, so the queue starts with the frames
+    // that came before it, and the keyframe itself.
+    let mut catching_up = !media.keyframe.is_empty();
     if !media.keyframe.is_empty() {
         if let Err(true) = send(&media.keyframe, media.keyframe_us) {
             return;
@@ -395,6 +441,14 @@ async fn stream<B: Backend>(
             pkt = media.packets.recv() => match pkt {
                 Ok(pkt) => {
                     let Some(au) = assembler.push(&pkt) else { continue };
+                    // An earlier keyframe means the clock restarted: play it.
+                    if catching_up
+                        && (au.timestamp_us == joined_us
+                            || (au.timestamp_us < joined_us && !au.is_keyframe))
+                    {
+                        continue;
+                    }
+                    catching_up = false;
                     if need_keyframe && !au.is_keyframe {
                         continue;
                     }

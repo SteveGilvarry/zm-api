@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -112,10 +112,13 @@ pub async fn authenticated_middleware(
 /// 1. `Authorization: Bearer <token>` header (preferred)
 /// 2. `?token=<token>` query parameter (fallback for media elements)
 ///
+/// A request with a signed URL or media token (`?st=`) has been checked already.
+///
 /// # Security Note
 ///
-/// Query parameter tokens are visible in browser history and server logs. This is standard
-/// practice for media streaming but the frontend should be aware of this trade-off.
+/// Query parameter tokens are visible in browser history and server logs, and
+/// `?token=` is the whole access token. It is kept for existing clients; new
+/// ones use `?st=`.
 pub async fn media_auth_middleware(
     request: Request,
     next: Next,
@@ -161,6 +164,23 @@ pub async fn media_auth_middleware(
     }
 }
 
+/// For media a browser downloads by URL: a signed URL (`?st=`, checked by
+/// `media_grant_layer`) or the header. Never `?token=`, which these routes have
+/// not accepted before and which would put the access token in a URL.
+pub async fn signed_or_header_middleware(
+    request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, String)> {
+    if request
+        .extensions()
+        .get::<crate::service::media_grant::MediaGrant>()
+        .is_some()
+    {
+        return Ok(next.run(request).await);
+    }
+    auth_middleware(request, next).await
+}
+
 /// Extract Bearer token from Authorization header
 pub(crate) fn extract_token_from_header(request: &Request) -> Option<String> {
     request
@@ -171,8 +191,14 @@ pub(crate) fn extract_token_from_header(request: &Request) -> Option<String> {
         .map(|auth| auth[7..].trim().to_string())
 }
 
-/// Extract token from query parameter
+/// Extract token from query parameter. Only a read may use one: it is there
+/// for `<img>`, `<video>` and WebSockets, which cannot send a header, and a
+/// URL is too easily logged, shared or followed to be enough to change
+/// anything.
 pub(crate) fn extract_token_from_query(request: &Request) -> Option<String> {
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
     request.uri().query().and_then(|query| {
         // Parse query string to find 'token' parameter
         query.split('&').find_map(|pair| {
@@ -312,6 +338,25 @@ mod tests {
             extract_token_from_query(&request_with_uri("/stream?foo=1")),
             None
         );
+    }
+
+    /// A link is followed without anybody meaning to change anything, and URLs
+    /// end up in logs. Neither should be enough to write.
+    #[test]
+    fn query_token_is_only_for_reading() {
+        let with = |method: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri("/stream?token=abc")
+                .body(Body::empty())
+                .unwrap();
+            extract_token_from_query(&request)
+        };
+        assert_eq!(with("GET"), Some("abc".to_string()));
+        assert_eq!(with("HEAD"), Some("abc".to_string()));
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(with(method), None, "{method}");
+        }
     }
 
     #[test]

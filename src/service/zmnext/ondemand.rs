@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tracing::warn;
 
 use crate::dto::response::monitor_ondemand::DescribeNowResponse;
 use crate::error::{AppError, AppResult};
@@ -17,7 +18,6 @@ use crate::streaming::source::command::CommandError;
 #[derive(Debug)]
 pub struct SnapshotNow {
     pub jpeg: Vec<u8>,
-    pub path: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub pts_usec: Option<i64>,
@@ -163,11 +163,16 @@ async fn snapshot_from_detail(detail: &Value) -> AppResult<SnapshotNow> {
         )));
     }
     let jpeg = tokio::fs::read(path).await.map_err(|e| {
-        AppError::ServiceUnavailableError(format!("worker wrote {path} but it can't be read: {e}"))
+        warn!("snapshot: the worker wrote {path} but it can't be read: {e}");
+        AppError::ServiceUnavailableError("the worker's snapshot can't be read".into())
     })?;
+    // It was written for this one answer. Kept, a viewer asking in a loop
+    // would fill the disk.
+    if let Err(e) = tokio::fs::remove_file(path).await {
+        warn!("snapshot: couldn't remove {path}: {e}");
+    }
     Ok(SnapshotNow {
         jpeg,
-        path: path.to_string(),
         width: u32_field(detail, "width"),
         height: u32_field(detail, "height"),
         pts_usec: detail.get("pts_usec").and_then(Value::as_i64),
@@ -253,5 +258,19 @@ mod tests {
         assert_eq!(r.model.as_deref(), Some("qwen"));
         assert_eq!(r.frames, Some(3));
         assert_eq!(r.stream_id, Some(1));
+    }
+
+    /// Anyone who may watch a monitor may ask for a snapshot. If each left a
+    /// file behind, a viewer in a loop would fill the disk.
+    #[tokio::test]
+    async fn a_snapshot_leaves_no_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snap-0-12-00-00-000.jpg");
+        std::fs::write(&path, b"jpeg").unwrap();
+        let detail = serde_json::json!({ "path": path, "width": 640 });
+        let snap = super::snapshot_from_detail(&detail).await.unwrap();
+        assert_eq!(snap.jpeg, b"jpeg");
+        assert_eq!(snap.width, Some(640));
+        assert!(!path.exists());
     }
 }

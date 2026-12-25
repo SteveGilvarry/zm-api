@@ -68,6 +68,11 @@ pub struct UserClaims {
     // compatibility with tokens issued before RBAC existed.
     #[serde(default)]
     pub perms: UserPermissions,
+    /// When the user last gave their password (unix seconds). A refreshed
+    /// token carries the time of the login it descends from. Absent from
+    /// tokens issued before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_time: Option<i64>,
 }
 
 impl UserClaims {
@@ -104,7 +109,13 @@ impl UserClaims {
             user: username,
             uid: user_id,
             perms,
+            auth_time: Some(iat),
         }
+    }
+
+    /// When this session began: the login, however many refreshes ago.
+    pub fn session_start(&self) -> i64 {
+        self.auth_time.unwrap_or(self.iat)
     }
 
     pub fn decode(
@@ -262,6 +273,7 @@ mod tests {
             user: "cache-test".into(),
             uid: 7,
             perms: UserPermissions::default(),
+            auth_time: None,
         }
     }
 

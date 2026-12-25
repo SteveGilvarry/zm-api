@@ -2,8 +2,8 @@
 //! the offer. See [`crate::streaming::live::whep`].
 
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 
@@ -13,6 +13,8 @@ use crate::util::claim::UserClaims;
 
 const SDP: &str = "application/sdp";
 const SDPFRAG: &str = "application/trickle-ice-sdpfrag";
+/// Names the stream a WHEP session carries: `primary` or `secondary`.
+pub const STREAM_HEADER: HeaderName = HeaderName::from_static("x-zm-stream");
 
 fn content_type_is(headers: &HeaderMap, want: &str) -> bool {
     headers
@@ -42,15 +44,23 @@ fn error(e: WhepError) -> Response {
 /// Answers `201 Created` with the SDP answer (this side's candidates
 /// included) and the session's URL in `Location`. `406` when the offer can't
 /// receive the camera's codec (an H.265 camera, a browser without H.265).
+///
+/// `?stream=secondary` asks for the camera's sub stream. The `X-ZM-Stream`
+/// response header names the stream served, which is `primary` when the
+/// monitor has no sub stream.
 #[utoipa::path(
     post,
     path = "/api/v3/live/{monitor_id}/webrtc/whep",
     operation_id = "whepOffer",
     tag = "Live Streaming",
-    params(("monitor_id" = u32, Path, description = "Monitor/Camera ID")),
+    params(
+        ("monitor_id" = u32, Path, description = "Monitor/Camera ID"),
+        crate::handlers::live::StreamQuery
+    ),
     request_body(content = String, content_type = "application/sdp", description = "SDP offer"),
     responses(
-        (status = 201, description = "SDP answer; session URL in Location", content_type = "application/sdp", body = String),
+        (status = 201, description = "SDP answer; session URL in Location, stream served in X-ZM-Stream", content_type = "application/sdp", body = String,
+            headers(("X-ZM-Stream" = String, description = "`primary` or `secondary`"))),
         (status = 400, description = "Not a usable SDP offer"),
         (status = 404, description = "No stream for the monitor"),
         (status = 406, description = "The offer can't receive the camera's codec"),
@@ -62,6 +72,7 @@ fn error(e: WhepError) -> Response {
 pub async fn whep_offer(
     State(state): State<AppState>,
     Path(monitor_id): Path<u32>,
+    Query(want): Query<crate::handlers::live::StreamQuery>,
     Extension(claims): Extension<UserClaims>,
     headers: HeaderMap,
     body: String,
@@ -72,10 +83,11 @@ pub async fn whep_offer(
             "Send the offer as application/sdp",
         );
     }
-    match WhepSessions::start(&state, monitor_id, claims.uid, body).await {
-        Ok((id, answer)) => Response::builder()
+    match WhepSessions::start(&state, monitor_id, claims.uid, body, want.stream).await {
+        Ok((id, answer, stream)) => Response::builder()
             .status(StatusCode::CREATED)
             .header(header::CONTENT_TYPE, SDP)
+            .header(STREAM_HEADER, stream.as_str())
             .header(
                 header::LOCATION,
                 crate::configure::server::public_path(&format!(

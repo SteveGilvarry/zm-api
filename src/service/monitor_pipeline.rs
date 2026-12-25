@@ -74,6 +74,15 @@ pub async fn replace(
     // Secret values go to the encrypted store; the saved graph holds only
     // `{"$secret": ...}` references.
     let previous = repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await?;
+    let saved = previous
+        .as_ref()
+        .and_then(|row| serde_json::from_str::<Value>(&row.graph_json).ok());
+    if let Some(name) = crate::service::zmnext::secrets::redirected(saved.as_ref(), &graph_doc) {
+        return Err(AppError::BadRequestError(format!(
+            "`{{\"$secret\": \"{name}\"}}` keeps a stored secret only while it is used in the \
+             same place and sent to the same destination; give the value again"
+        )));
+    }
     let mut graph_doc = graph_doc;
     let key_file = &state.config.zmnext.secrets.key_file;
     crate::service::zmnext::secrets::stash_secrets(

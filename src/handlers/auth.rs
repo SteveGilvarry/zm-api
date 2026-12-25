@@ -1,4 +1,7 @@
-use axum::extract::State;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use garde::Validate;
 use tracing::{info, warn};
@@ -9,6 +12,7 @@ use crate::error::AppResponseError;
 use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::server::state::AppState;
 use crate::service;
+use crate::service::auth::Client;
 use crate::util::claim::{UserClaims, UserClaimsRequest};
 use axum::Extension;
 
@@ -37,12 +41,15 @@ fn tokens(resp: TokenResponse) -> Tokens {
         responses(
                 (status = 200, description = "Success login user", body = TokenResponse),
                 (status = 400, description = "Invalid data input", body = AppResponseError),
+                (status = 403, description = "ZoneMinder's stock admin password, from another machine", body = AppResponseError),
                 (status = 500, description = "Internal server error", body = AppResponseError)
         ),
         tag = "Auth"
 )]
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Tokens> {
     // Validate before logging: the name is the client's text until then, and
@@ -50,7 +57,8 @@ pub async fn login(
     req.validate()?;
     info!("Login attempt for user: {}.", req.username);
     let username = req.username.clone();
-    match service::auth::login(&state, req).await {
+    let client = Client::of(peer.map(|Extension(ConnectInfo(a))| a.ip()), &headers);
+    match service::auth::login(&state, req, client).await {
         Ok(resp) => {
             info!("Successfully logged in user: {username}.");
             Ok(tokens(resp))

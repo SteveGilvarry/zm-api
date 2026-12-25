@@ -24,8 +24,22 @@ pub struct RtspLinkResponse {
     pub url: String,
     /// RTSP over TLS, when the server has an RTSPS port.
     pub tls_url: Option<String>,
+    /// The stream the link plays now. A link made with `?stream=secondary`
+    /// plays `primary` while the monitor has no sub stream, and moves to
+    /// the sub stream once the monitor has one.
+    pub stream: crate::streaming::source::SourceStream,
     /// The signature alone (`st`).
     pub token: String,
     /// Unix time the link stops working.
+    pub expires_at: i64,
+}
+
+/// A short-lived, read-only token for media URLs.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct MediaTokenResponse {
+    /// Add it to a media URL as `st=<token>`.
+    #[schema(example = "1.u.3.1760000000.1760000900.Q2…")]
+    pub token: String,
+    /// Unix time the token stops working. Mint another before then.
     pub expires_at: i64,
 }

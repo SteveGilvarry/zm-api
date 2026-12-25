@@ -116,6 +116,65 @@ pub fn extract_literals(graph: &mut Value) -> Vec<(String, String)> {
     out
 }
 
+/// Where each plugin with a secret sends it.
+const DESTINATION_KEYS: &[(&str, &[&str])] = &[
+    ("output_mqtt", &["host", "port"]),
+    ("output_webhook", &["url"]),
+    ("llm_event_review", &["server_url"]),
+];
+
+/// One place a graph uses a secret.
+#[derive(PartialEq)]
+struct SecretUse {
+    name: String,
+    /// The plugin's kind and the setting that holds the secret.
+    kind: String,
+    key: String,
+    /// The plugin's values for its [`DESTINATION_KEYS`].
+    destination: Vec<Value>,
+}
+
+/// Every use of a secret in `graph`.
+fn uses(graph: &Value) -> Vec<SecretUse> {
+    let mut out = Vec::new();
+    for_each_cfg(&mut graph.clone(), &mut |kind, _, cfg| {
+        let destination: Vec<Value> = DESTINATION_KEYS
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .flat_map(|(_, keys)| *keys)
+            .map(|key| cfg.get(*key).cloned().unwrap_or(Value::Null))
+            .collect();
+        for (key, value) in cfg.iter() {
+            if let Some(name) = reference_name(value) {
+                out.push(SecretUse {
+                    name: name.to_string(),
+                    kind: kind.to_string(),
+                    key: key.clone(),
+                    destination: destination.clone(),
+                });
+            }
+        }
+    });
+    out
+}
+
+/// The first secret `graph` refers to without giving its value, and uses other
+/// than `previous` (the saved graph) did: in another setting, or sent to
+/// another host. Secrets are never shown, so whoever edits a graph may not know
+/// them, and pointing the plugin at a server of their own would tell them.
+pub fn redirected(previous: Option<&Value>, graph: &Value) -> Option<String> {
+    let mut graph = graph.clone();
+    let given: HashSet<String> = extract_literals(&mut graph)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let before = previous.map(uses).unwrap_or_default();
+    uses(&graph)
+        .into_iter()
+        .find(|used| !given.contains(&used.name) && !before.contains(used))
+        .map(|used| used.name)
+}
+
 /// Names of every secret reference in `graph`.
 pub fn references(graph: &Value) -> Vec<String> {
     let mut graph = graph.clone();
@@ -504,6 +563,47 @@ mod tests {
         assert!(key.open(3, "review.api_key", &sealed).is_err());
         // Two seals of the same value differ (fresh nonce).
         assert_ne!(sealed, key.seal(3, "notify.auth_header", "Bearer t0k3n"));
+    }
+
+    /// Secrets are never returned, so a caller who can edit the graph must not
+    /// be able to have one sent to a server of their own.
+    #[test]
+    fn a_kept_secret_stays_with_its_destination() {
+        let hook = |url: &str, auth: Value| {
+            json!({ "plugins": [
+                { "id": "notify", "kind": "output_webhook",
+                  "cfg": { "url": url, "auth_header": auth, "timeout_ms": 5 } } ] })
+        };
+        let kept = json!({ "$secret": "notify.auth_header" });
+        let saved = hook("https://h/x", kept.clone());
+
+        assert_eq!(redirected(Some(&saved), &saved), None);
+        let mut slower = saved.clone();
+        slower["plugins"][0]["cfg"]["timeout_ms"] = json!(9);
+        assert_eq!(redirected(Some(&saved), &slower), None);
+
+        let elsewhere = hook("http://attacker/", kept.clone());
+        assert_eq!(
+            redirected(Some(&saved), &elsewhere).as_deref(),
+            Some("notify.auth_header")
+        );
+        assert!(redirected(None, &elsewhere).is_some());
+        // Giving the value again is fine: the caller knows it.
+        let given = hook("http://other/", json!("Bearer mine"));
+        assert_eq!(redirected(Some(&saved), &given), None);
+        // The same secret handed to another plugin.
+        let moved = json!({ "plugins": [ { "id": "notify", "kind": "llm_event_review",
+            "cfg": { "server_url": "https://h/x", "api_key": kept } } ] });
+        assert!(redirected(Some(&saved), &moved).is_some());
+        // A stored graph may say `config` where the new one says `cfg`.
+        let mut config = saved.clone();
+        let cfg = config["plugins"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("cfg")
+            .unwrap();
+        config["plugins"][0]["config"] = cfg;
+        assert_eq!(redirected(Some(&config), &saved), None);
     }
 
     #[test]

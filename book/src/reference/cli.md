@@ -29,7 +29,7 @@ Database migrations. Built by cargo as `migrator`; installed as `zm-api-db`.
 
 | Command | When |
 | --- | --- |
-| `bridge -u <url>` | Existing ZoneMinder database (1.26.0+) |
+| `bridge -u <url>` | ZoneMinder database (1.26.0+) that no older ZoneMinder still uses |
 | `up -u <url>` | Fresh, empty database **only** |
 | `status -u <url>` | List migrations and whether each applied. Read-only |
 

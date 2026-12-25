@@ -3,8 +3,8 @@
 This document covers **packaging internals and the release process**.
 
 For installing, configuring, and deploying zm-api, see the documentation site:
-<https://stevegilvarry.github.io/zm-api/> — in particular
-[Architecture](https://stevegilvarry.github.io/zm-api/guide/architecture.html)
+<https://zoneminder.com/zm-api/> — in particular
+[Architecture](https://zoneminder.com/zm-api/guide/architecture.html)
 for how ZoneMinder, zm-api, and a dashboard fit together.
 
 ## Environments
@@ -25,25 +25,24 @@ for how ZoneMinder, zm-api, and a dashboard fit together.
 
 ## Upgrading an existing ZoneMinder database
 
-**This is the step most likely to be skipped, and it fails quietly.** zm-api runs
-pending migrations at startup but only *warns* if they fail, so a database left in
-the wrong state yields a service that starts, answers requests, and has features
-silently missing.
+zm-api needs the schema of the ZoneMinder version it mirrors
+(`CUTOVER_ZM_VERSION`) or newer. Against an older one it answers 503, changes
+nothing and leaves the daemons alone. Operators upgrade ZoneMinder itself, and
+zm-api adopts the database at its next start.
 
-There are two distinct cases and they need different commands:
-
-| Database | Command |
+| Database | What to do |
 | --- | --- |
-| Existing ZoneMinder (1.26.0+) | `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm` |
+| ZoneMinder in use, older than the mirrored version | Upgrade ZoneMinder |
+| ZoneMinder database that no older ZoneMinder uses any more | `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm` |
 | Fresh / empty | `zm-api-db up -u mysql://...` |
 
-`bridge` walks the embedded `zm_update` chain, converges triggers, stamps the
-baseline migration as applied, then runs the rest. `up` assumes it is *creating*
-the schema — never run it against a database that already has ZoneMinder tables.
+`bridge` upgrades only the database. It drops columns ZoneMinder 1.38 and 1.36
+still use, so it breaks one that is still running, and it has no undo. Back up
+first, and check the result with `zm-api-db status`. `up` assumes it is
+*creating* the schema. Full details in `man 8 zm-api-db`.
 
-Back up first (`bridge` rewrites schema across many ZoneMinder versions in one
-pass and has no undo), and check the result with `zm-api-db status`. Full details
-in `man 8 zm-api-db`.
+zm-api only warns when its own startup migrations fail, so the service then
+starts with features missing. Check the journal after an upgrade.
 
 > The tool is built by cargo as `migrator` (the name `scripts/*-parity.sh` use)
 > and installed as `/usr/bin/zm-api-db`.
@@ -176,33 +175,46 @@ lineage and uses SemVer pre-releases while it stabilises:
 
 `3.0.0-alpha.N` → `3.0.0-beta.N` → `3.0.0-rc.N` → `3.0.0`
 
-- **Source of truth:** `Cargo.toml` `version` (currently `3.0.0-alpha.1`).
-- **Cutting a release:** push a matching tag, e.g. `git tag v3.0.0-alpha.1 && git
-  push origin v3.0.0-alpha.1`. The `Release` workflow builds every package and,
+- **Source of truth:** `Cargo.toml` `version` (currently `3.0.0-alpha.2`).
+- **Cutting a release:** push a matching tag, e.g. `git tag v3.0.0-alpha.2 && git
+  push origin v3.0.0-alpha.2`. The `Release` workflow builds every package and,
   for tags, publishes a GitHub Release — automatically flagged **pre-release**
   when the tag contains a hyphen.
 - **Dry run without publishing:** trigger the workflow via *Actions → Release →
-  Run workflow* (`workflow_dispatch`); it builds and uploads artifacts but does
-  not create a Release.
+  Run workflow* (`workflow_dispatch`); it builds, tests and signs the packages
+  but does not create a Release.
+- **Signing:** the `sign` job signs each release file with
+  [`actions/attest`](https://github.com/actions/attest). There is no private key
+  to look after: the signature records the workflow, commit and tag that built
+  the file. The job checks every signature, and nothing is published if one
+  fails. A dry run's files are signed too, but against the branch, so checking
+  with `--source-ref` tells them apart from a release.
 - **Per-distro pre-release ordering** (so the eventual stable upgrades cleanly):
   - Debian: cargo-deb maps `-alpha.1` → `~alpha.1` automatically.
-  - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.1.alpha1%{?dist}` (set back to
+  - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.2.alpha2%{?dist}` (set back to
     `1%{?dist}` for stable).
-  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0~alpha1`, git tag in `_pkgtag`.
+  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0~alpha2`, git tag in `_pkgtag`.
 - **Bumping the version** touches four spots, kept in sync by hand: `Cargo.toml`,
   the spec `Version`/`Release` + changelog, and the PKGBUILD `pkgver`/`_pkgtag`.
 
 ## Install testing (CI)
 `packaging/e2e/` installs the built package on a container running systemd and
-walks the whole process. `.github/workflows/packaging.yml` runs it on pull
-requests that touch packaging, on `master`, and nightly. The `Release` workflow
-runs it on the exact artifacts it is about to publish, and a package that fails
-is held back while the rest go out.
+walks the whole process. `.github/workflows/packaging.yml` runs it:
+
+- on pull requests that touch the daemon, configuration, migrations, stream
+  source, settings or dependencies, for Debian 13 amd64 only;
+- on pull requests that change packaging itself, for every distro we ship;
+- every night, for every distro we ship;
+- every week, for Rocky 9 and 10, which we don't ship yet (#317).
+
+Start the workflow by hand to run all of them on a branch. The `Release`
+workflow runs the test on the exact artifacts it is about to publish, and a
+package that fails is held back while the rest go out.
 
 | Distro | ZoneMinder under test | Flow |
 | --- | --- | --- |
 | Ubuntu 26.04, Ubuntu 24.04 and Debian 13 (amd64, arm64) | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
-| Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not yet proven, reported without failing the workflow |
+| Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not shipped and never passed, so a failure doesn't fail the workflow |
 | Fedora 45, openSUSE Tumbleweed, Arch | none published | database → layout → install → passive → upgrade → remove → standalone |
 
 With ZoneMinder present, a synthetic RTSP camera feeds a monitor that records

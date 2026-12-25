@@ -87,6 +87,8 @@ pub struct Model {
     pub go2_rtc_enabled: i8,
     #[sea_orm(column_name = "Go2RTCDisableBackChannel")]
     pub go2_rtc_disable_back_channel: i8,
+    #[sea_orm(column_name = "CPUAffinity")]
+    pub cpu_affinity: i8,
     #[sea_orm(column_name = "JanusEnabled")]
     pub janus_enabled: i8,
     #[sea_orm(column_name = "JanusAudioEnabled")]
@@ -267,7 +269,7 @@ pub struct Model {
     pub analysis_update_delay: u16,
     #[sea_orm(
         column_name = "MaxFPS",
-        column_type = "Decimal(Some((5, 2)))",
+        column_type = "Decimal(Some((6, 3)))",
         nullable
     )]
     pub max_fps: Option<Decimal>,

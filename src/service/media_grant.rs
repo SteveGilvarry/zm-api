@@ -3,7 +3,8 @@
 //!
 //! [`media_grant_layer`] runs ahead of the routes' usual checks. When a
 //! request carries `st`, it verifies the signature and expiry, that the token
-//! was signed for the monitor or event the route serves, that the user's
+//! was signed for the monitor or event the route serves (or is a media token,
+//! which any media route takes), that the user's
 //! tokens haven't been revoked since it was issued (logout, password change,
 //! disable: `Users.TokenMinExpiry`), and that the user may still view that
 //! monitor and has Stream (live) or Events (recording) access now. It then
@@ -25,30 +26,39 @@ use crate::service::monitor_acl::{self, MonitorScope};
 use crate::streaming::hls::signed_playlist::UriSigner;
 use crate::util::authz::{Feature, Level};
 use crate::util::claim::UserClaims;
-use crate::util::media_url::{self, MediaResource};
+use crate::util::media_url::{self, MediaResource, Opens};
 
 /// A request authenticated by a signed media URL.
 #[derive(Debug, Clone)]
 pub struct MediaGrant {
-    pub resource: MediaResource,
     pub uid: u32,
     pub exp: i64,
-    /// The `st` value the request carried, re-listed on child playlists.
-    pub token: String,
+    /// The signed link the request carried, re-listed on child playlists.
+    /// `None` for a media token, which opens far more than the playlist.
+    link: Option<String>,
+    scope: MonitorScope,
 }
 
 impl MediaGrant {
-    /// The only monitor the grant can see, read-only.
+    /// What the request can see. On a route that serves one monitor or event,
+    /// only that monitor, read-only. (Every request with a grant is a read.)
     pub fn scope(&self) -> MonitorScope {
-        MonitorScope::Restricted(HashMap::from([(self.resource.monitor_id(), Level::View)]))
+        self.scope.clone()
     }
 }
 
-/// The monitor or event a streaming route serves, from its path template.
+fn only(monitor_id: u32) -> MonitorScope {
+    MonitorScope::Restricted(HashMap::from([(monitor_id, Level::View)]))
+}
+
+/// What a streaming route serves, from its path template.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteResource {
     Monitor(u32),
     Event(u64),
+    /// Media of no one monitor or event, needing View on the feature. Only a
+    /// media token opens it.
+    Shared(Feature),
 }
 
 fn param<'a>(params: &'a RawPathParams, name: &str) -> Option<&'a str> {
@@ -56,8 +66,9 @@ fn param<'a>(params: &'a RawPathParams, name: &str) -> Option<&'a str> {
 }
 
 /// `/api/v3/live/{monitor_id}/…` and `/api/v3/monitors/{monitor_id}/…` serve
-/// a monitor; `/api/v3/events/{id}/…` an event. Anything else is not a route
-/// a signed URL can open.
+/// a monitor; `/api/v3/events/{id}/…` an event. The range montage and the
+/// alarm sounds are media too, for `<video>` and `<audio>`. Anything else is
+/// not a route a signed URL can open.
 pub fn route_resource(
     template: &str,
     monitor_id: Option<&str>,
@@ -71,10 +82,14 @@ pub fn route_resource(
     if template.starts_with("/api/v3/events/{id}") {
         return id?.parse().ok().map(RouteResource::Event);
     }
-    None
+    match template {
+        "/api/v3/events/synopsis" => Some(RouteResource::Shared(Feature::Events)),
+        "/api/v3/system/sounds/{name}" => Some(RouteResource::Shared(Feature::Stream)),
+        _ => None,
+    }
 }
 
-/// Whether a token signed for `signed` opens `route`.
+/// Whether a link signed for `signed` opens `route`.
 pub fn opens(signed: MediaResource, route: RouteResource) -> bool {
     match (signed, route) {
         (MediaResource::Monitor(a), RouteResource::Monitor(b)) => a == b,
@@ -83,11 +98,12 @@ pub fn opens(signed: MediaResource, route: RouteResource) -> bool {
     }
 }
 
-/// The feature a resource's media belongs to.
-fn feature_for(resource: MediaResource) -> Feature {
-    match resource {
-        MediaResource::Monitor(_) => Feature::Stream,
-        MediaResource::Event { .. } => Feature::Events,
+/// The feature a route's media belongs to.
+fn feature_for(route: RouteResource) -> Feature {
+    match route {
+        RouteResource::Monitor(_) => Feature::Stream,
+        RouteResource::Event(_) => Feature::Events,
+        RouteResource::Shared(feature) => feature,
     }
 }
 
@@ -115,29 +131,65 @@ pub async fn authorize(
 ) -> AppResult<MediaGrant> {
     let signed =
         media_url::verify(token).map_err(|_| unauthorized("Invalid or expired signed URL"))?;
-    if !opens(signed.resource, route) {
-        return Err(AppError::PermissionDeniedError(
-            "Signed URL is for another resource".to_string(),
-        ));
-    }
-    check_viewer(
-        state,
-        signed.uid,
-        signed.iat,
-        feature_for(signed.resource),
-        signed.resource.monitor_id(),
-    )
-    .await?;
+    let feature = feature_for(route);
+    let (link, scope) = match signed.opens {
+        Opens::One(resource) => {
+            if !opens(resource, route) {
+                return Err(AppError::PermissionDeniedError(
+                    "Signed URL is for another resource".to_string(),
+                ));
+            }
+            let monitor_id = resource.monitor_id();
+            check_viewer(state, signed.uid, signed.iat, feature, monitor_id).await?;
+            (Some(token.to_string()), only(monitor_id))
+        }
+        Opens::AnyOfUser => {
+            let sees = viewer_scope(state, signed.uid, signed.iat, feature).await?;
+            (None, narrow(state, sees, route).await?)
+        }
+    };
     Ok(MediaGrant {
-        resource: signed.resource,
         uid: signed.uid,
         exp: signed.exp,
-        token: token.to_string(),
+        link,
+        scope,
+    })
+}
+
+/// The part of what a user `sees` that `route` serves. An event the user
+/// can't see answers exactly as one that doesn't exist.
+async fn narrow(
+    state: &AppState,
+    sees: MonitorScope,
+    route: RouteResource,
+) -> AppResult<MonitorScope> {
+    match route {
+        RouteResource::Shared(_) => Ok(sees),
+        RouteResource::Monitor(id) if sees.allows(id, Level::View) => Ok(only(id)),
+        RouteResource::Monitor(id) => Err(no_such_monitor(id)),
+        RouteResource::Event(id) => crate::repo::events::find_by_id(state, id)
+            .await?
+            .filter(|event| sees.allows(event.monitor_id, Level::View))
+            .map(|event| only(event.monitor_id))
+            .ok_or_else(|| {
+                AppError::NotFoundError(Resource {
+                    details: vec![("event_id".to_string(), id.to_string())],
+                    resource_type: ResourceType::Event,
+                })
+            }),
+    }
+}
+
+fn no_such_monitor(monitor_id: u32) -> AppError {
+    AppError::NotFoundError(Resource {
+        details: vec![("monitor_id".to_string(), monitor_id.to_string())],
+        resource_type: ResourceType::Monitor,
     })
 }
 
 /// Whether user `uid`, holding a credential issued at `iat`, may still view
-/// `monitor_id`'s media under `feature`: not revoked since `iat`, enabled,
+/// `monitor_id`'s media under `feature`: not revoked since `iat`, enabled
+/// (for the API too),
 /// `feature` View (their own level or their role's), and the monitor in their
 /// scope. Not found for a monitor they can't see.
 pub async fn check_viewer(
@@ -147,12 +199,30 @@ pub async fn check_viewer(
     feature: Feature,
     monitor_id: u32,
 ) -> AppResult<()> {
+    if viewer_scope(state, uid, iat, feature)
+        .await?
+        .allows(monitor_id, Level::View)
+    {
+        Ok(())
+    } else {
+        Err(no_such_monitor(monitor_id))
+    }
+}
+
+/// The monitors user `uid`, holding a credential issued at `iat`, may see
+/// now, if they may use the API and view `feature` at all.
+async fn viewer_scope(
+    state: &AppState,
+    uid: u32,
+    iat: i64,
+    feature: Feature,
+) -> AppResult<MonitorScope> {
     if state.revocations.is_revoked(uid, iat) {
         return Err(unauthorized("Signed URL has been revoked"));
     }
     let user = crate::repo::users::find_by_id(state.db(), uid)
         .await?
-        .filter(|u| u.enabled != 0)
+        .filter(|u| u.enabled != 0 && u.api_enabled != 0)
         .ok_or_else(|| unauthorized("Signed URL has been revoked"))?;
     let perms = crate::util::authz::effective_permissions(state.db(), &user).await?;
     if perms.level(feature) < Level::View {
@@ -160,16 +230,7 @@ pub async fn check_viewer(
             "View access to {feature:?} required"
         )));
     }
-    if !monitor_acl::resolve(state.db(), uid, perms.monitors)
-        .await?
-        .allows(monitor_id, Level::View)
-    {
-        return Err(AppError::NotFoundError(Resource {
-            details: vec![("monitor_id".to_string(), monitor_id.to_string())],
-            resource_type: ResourceType::Monitor,
-        }));
-    }
-    Ok(())
+    monitor_acl::resolve(state.db(), uid, perms.monitors).await
 }
 
 /// Route layer for the streaming routes: authenticate `?st=` requests.
@@ -255,7 +316,10 @@ pub fn uri_signer(
     let media_exp = |cred_exp: i64| (now + ttl.as_secs() as i64).min(cred_exp);
     if let Some(grant) = grant {
         return Some(UriSigner {
-            playlist: grant.token.clone(),
+            playlist: grant
+                .link
+                .clone()
+                .unwrap_or_else(|| media_url::sign_until(resource, grant.uid, grant.exp)),
             media: media_url::sign_until(resource, grant.uid, media_exp(grant.exp)),
         });
     }
@@ -287,7 +351,14 @@ mod tests {
             route_resource("/api/v3/events/{id}/stream/segment/{seq}", None, Some("77")),
             Some(RouteResource::Event(77))
         );
-        assert_eq!(route_resource("/api/v3/events/synopsis", None, None), None);
+        assert_eq!(
+            route_resource("/api/v3/events/synopsis", None, None),
+            Some(RouteResource::Shared(Feature::Events))
+        );
+        assert_eq!(
+            route_resource("/api/v3/system/sounds/{name}", None, None),
+            Some(RouteResource::Shared(Feature::Stream))
+        );
         assert_eq!(route_resource("/api/v3/live/sessions", None, None), None);
         assert_eq!(
             route_resource("/api/v3/snapshots/{id}", None, Some("1")),
@@ -304,6 +375,7 @@ mod tests {
         };
         assert!(opens(live, RouteResource::Monitor(4)));
         assert!(!opens(live, RouteResource::Monitor(5)));
+        assert!(!opens(live, RouteResource::Shared(Feature::Stream)));
         // A monitor's live token does not open that monitor's recordings.
         assert!(!opens(live, RouteResource::Event(77)));
         assert!(opens(rec, RouteResource::Event(77)));
@@ -328,7 +400,7 @@ mod tests {
         for st in [&signer.playlist, &signer.media] {
             assert!(!st.contains(&jwt));
             let g = media_url::verify(st).expect("valid signature");
-            assert_eq!((g.resource, g.uid), (MediaResource::Monitor(4), 7));
+            assert_eq!((g.opens, g.uid), (Opens::One(MediaResource::Monitor(4)), 7));
         }
         // Media signatures are short; child playlists outlive them.
         let media = media_url::verify(&signer.media).unwrap();

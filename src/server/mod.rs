@@ -72,6 +72,17 @@ fn bounded_by<A>(
     server
 }
 
+/// Create `dir` if need be, open to this account alone.
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Spawn a task that triggers `axum_server` graceful shutdown on a signal,
 /// bounding the drain with `timeout`.
 fn spawn_graceful_shutdown(handle: axum_server::Handle<SocketAddr>, timeout: Duration) {
@@ -240,6 +251,17 @@ impl AppServer {
                         }
                     })
                     .collect::<Vec<_>>();
+
+                // The cache holds the certificate's and the account's private
+                // keys, and the library writes them with the default mode.
+                if let Some(dir) = &acme.cache_dir {
+                    if let Err(e) = private_dir(dir) {
+                        tracing::warn!(
+                            "couldn't close server.acme.cache_dir {} to other users: {e}",
+                            dir.display()
+                        );
+                    }
+                }
 
                 let mut state = AcmeConfig::new(domains)
                     .contact(contacts)
@@ -451,5 +473,24 @@ mod header_timeout_tests {
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(reply.ends_with("ok"), "{reply}");
         handle.shutdown();
+    }
+
+    /// The ACME cache holds the certificate's private key.
+    #[cfg(unix)]
+    #[test]
+    fn the_acme_cache_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = tempfile::tempdir().unwrap();
+
+        let fresh = root.path().join("state/acme");
+        super::private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+
+        let open = root.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::private_dir(&open).unwrap();
+        assert_eq!(mode(&open), 0o700);
     }
 }

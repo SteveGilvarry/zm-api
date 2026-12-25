@@ -20,11 +20,11 @@ Name:           zm-api
 Version:        3.0.0
 # Pre-release ordering: 0.N.prerel sorts before the stable release.
 # For the stable 3.0.0, set Release back to 1 (plus the dist tag).
-Release:        0.1.alpha1%{?dist}
+Release:        0.2.alpha2%{?dist}
 Summary:        ZoneMinder REST API and daemon supervisor
 
 License:        AGPL-3.0-or-later
-URL:            https://github.com/SteveGilvarry/zm-api
+URL:            https://github.com/ZoneMinder/zm-api
 Source0:        %{appname}-%{version}.tar.gz
 
 BuildRequires:  cargo
@@ -158,6 +158,11 @@ fi
 %config(noreplace) %{_sysconfdir}/%{appname}/zm-api.env
 
 %changelog
+* Thu Dec 24 2026 Steve Gilvarry <SteveGilvarry@users.noreply.github.com> - 3.0.0-0.2.alpha2
+- Security release (3.0.0-alpha.2). Closes a way for the service account to
+  become root through the package script, and for a user who can edit a monitor
+  to run code. See CHANGELOG.md.
+
 * Sun May 31 2026 Steve Gilvarry <SteveGilvarry@users.noreply.github.com> - 3.0.0-0.1.alpha1
 - First Rust release (3.0.0-alpha.1). Passive by default; zm-api-takeover for
   daemon control. Initial RPM packaging.

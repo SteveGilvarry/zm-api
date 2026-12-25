@@ -50,6 +50,22 @@ if has_zoneminder; then
   check "live HLS carries H.265" hls_is_hevc
   check "back on the H.264 camera" use_camera cam
 
+  section "The camera's sub stream"
+  check "zm-api's RTSP server starts" rtsp_server_on
+  check "without a second path, a sub stream link says primary" rtsp_link_serves secondary primary
+  check "and plays the main stream" rtsp_link_plays secondary 640
+  check "zmc serves a second stream socket" use_second_path camsub
+  check "a sub stream link says secondary" rtsp_link_serves secondary secondary
+  check "and plays the sub stream" rtsp_link_plays secondary 320
+  check "a plain link still plays the main stream" rtsp_link_plays primary 640
+  if has_chromium; then
+    check "WebRTC plays the sub stream" webrtc_plays "stream=secondary&width=320"
+    check "WebRTC over WHEP plays the sub stream" webrtc_plays "mode=whep&stream=secondary&width=320"
+  fi
+  check "zm-api drops the sub stream once nobody watches" wait_until 40 no_secondary_source
+  check "back to one stream" no_second_path
+  check "RTSP server off again" rtsp_server_off
+
   section "ZoneMinder still in charge"
   check "zoneminder.service running" svc_active zoneminder.service
     check_eq "zmc is supervised by zmdc.pl" "$(zmdc_pid)" "$(zmc_parent)"

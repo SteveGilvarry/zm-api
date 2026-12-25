@@ -143,6 +143,9 @@ ffplay -rtsp_transport tcp "rtsp://zm.example:8554/live/1?st=…"
 - **Transport.** RTP travels over the RTSP connection (interleaved TCP). A
   client that asks for UDP gets `461 Unsupported Transport`, and FFmpeg and VLC
   then retry over TCP.
+- **Timeouts.** A connection that has set up a stream but isn't playing it is
+  closed when its link expires. A player that stops reading for 20 seconds is
+  disconnected.
 - **Codecs.** H.264 or H.265, whatever the camera sends. No audio yet.
 - **Errors.** A missing or bad link gets `401`, a link for another monitor
   `403`, and a monitor with no stream yet `503`. After three failed links the
@@ -150,6 +153,36 @@ ffplay -rtsp_transport tcp "rtsp://zm.example:8554/live/1?st=…"
 - **Plain RTSP is unencrypted.** Anyone who can watch the network sees the link
   and the video. Use `rtsps://` where the player supports it (FFmpeg does, and
   doesn't check the certificate by default).
+
+## The camera's sub stream
+
+A grid of live tiles doesn't need every camera at full resolution. When a
+monitor has a **Source Second Path**, ZoneMinder relays that stream, usually the camera's low-resolution sub stream, and zm-api can
+serve it in place of the main stream. Nothing is transcoded. Ask for it with
+`?stream=secondary`:
+
+```
+GET  /api/v3/live/{monitor_id}/webrtc/ws?stream=secondary
+POST /api/v3/live/{monitor_id}/webrtc/whep?stream=secondary
+POST /api/v3/live/{monitor_id}/rtsp/link?stream=secondary
+```
+
+Each answer names the stream it serves, as `primary` or `secondary`. The
+WebSocket's `ready` message has it in `stream`, WHEP in the `X-ZM-Stream`
+response header, and the RTSP link response in `stream`. The RTSP link
+itself ends in `&stream=secondary`.
+
+- **A monitor without a sub stream serves the main stream.** The request
+  doesn't fail, so check the stream named in the answer if the difference
+  matters. The same happens when the camera's sub stream doesn't open within
+  10 seconds.
+- **The first viewer waits.** ZoneMinder connects to the sub stream when the
+  first viewer arrives, and the picture starts at the camera's next keyframe.
+  Later viewers join at once.
+- **An unwatched sub stream closes.** zm-api disconnects 10 seconds after the
+  last viewer leaves, and ZoneMinder drops the camera session 30 seconds
+  after that.
+- HLS and snapshots always use the main stream.
 
 ## Session control and snapshots
 
@@ -162,8 +195,8 @@ GET    /api/v3/live/sources
 GET    /api/v3/monitors/{monitor_id}/snapshot
 ```
 
-The snapshot route accepts a signed link's `?st=` or `?token=<JWT>`, because
-`<img>` cannot set headers.
+`<img>` cannot set headers, so the snapshot route also takes a
+[media token](authentication.md#media-urls) or a signed link as `?st=`.
 
 ## Still images are rotated for you
 

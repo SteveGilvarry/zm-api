@@ -4,10 +4,18 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Cloud metadata services (AWS, GCP, Azure, ...; AWS's IPv6 one), which
-/// hand out credentials to whatever asks from inside the instance.
-pub const METADATA: [IpAddr; 2] = [
+/// Cloud metadata services, which hand out credentials to whatever asks from
+/// inside the instance.
+pub const METADATA: [IpAddr; 5] = [
+    // AWS, GCP, Azure and most others.
     IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+    // AWS ECS tasks.
+    IpAddr::V4(Ipv4Addr::new(169, 254, 170, 2)),
+    // Alibaba Cloud.
+    IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
+    // Azure's WireServer.
+    IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
+    // AWS over IPv6.
     IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
 ];
 
@@ -77,6 +85,15 @@ pub fn is_server_or_metadata(ip: IpAddr, own: &[IpAddr]) -> bool {
         v4 => v4,
     };
     ip.is_loopback() || ip.is_unspecified() || METADATA.contains(&ip) || own.contains(&ip)
+}
+
+/// `host`, a bare host name or IP address, as a URL writes it (an IPv6
+/// address in brackets). `None` for anything more than a host.
+pub fn url_host(host: &str) -> Option<String> {
+    if let Ok(v6) = host.parse::<Ipv6Addr>() {
+        return Some(format!("[{v6}]"));
+    }
+    url::Host::parse(host).ok().map(|h| h.to_string())
 }
 
 /// The host and port a device address points at. Takes a URL
@@ -236,5 +253,20 @@ mod tests {
         ] {
             assert_eq!(forbidden_target(address, &[]).await, None, "{address}");
         }
+    }
+
+    #[test]
+    fn every_big_clouds_metadata_address_is_known() {
+        for a in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "100.100.100.200",
+            "168.63.129.16",
+            "http://100.100.100.200/latest/meta-data",
+            "admin:pw@169.254.170.2",
+        ] {
+            assert!(names_metadata_service(a), "{a}");
+        }
+        assert!(!names_metadata_service("192.168.1.10"));
     }
 }

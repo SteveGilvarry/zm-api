@@ -36,6 +36,8 @@ Restart the service after editing.
 | `APP_DB__HOST` etc. | Only if the database isn't where `zm.conf` says |
 | `APP_DAEMON__ENABLED` | `false` = passive (install default), `true` = zm-api supervises the daemons. Prefer `zm-api-takeover` over setting this by hand |
 | `APP_SERVER__PORT` | Default 8080 |
+| `APP_SERVER__SESSION_MAX_DAYS` | Default 30. Days after a login that its tokens can be refreshed |
+| `APP_SERVER__ALLOW_STOCK_PASSWORD` | Default `false`: `admin` / `admin` works only from the server itself. See [Authentication](authentication.md#the-default-password) |
 | `RUST_LOG` | `info`, or per-module: `info,zm-api::streaming=debug` |
 | `APP_SERVER__MIDDLEWARE__TRUST_PROXY_HEADERS` | `true` only behind a trusted proxy |
 
@@ -91,7 +93,7 @@ your own TOML to change them:
 | --- | --- | --- |
 | `enable_watchdog` | `true` | Health-check loop; this is the part that replaces `zmwatch.pl` |
 | `watch_check_interval_seconds` | `10` | Matches ZoneMinder's `ZM_WATCH_CHECK_INTERVAL` |
-| `watch_max_delay_seconds` | `30` | Seconds without activity before a restart: for `zmc`, the capture heartbeat in its shared memory (read from `ZM_PATH_MAP`, as `zmwatch.pl` does); for everything else, unchanged CPU time. ZoneMinder's `ZM_WATCH_MAX_DELAY` default is 45 |
+| `watch_max_delay_seconds` | `30` | Seconds without activity before a restart of `zmc` or `zm-core`. For `zmc` that is the capture heartbeat in its shared memory (read from `ZM_PATH_MAP`, as `zmwatch.pl` does), for `zm-core` unchanged CPU time. Other daemons sleep between jobs, so only an exit restarts them. ZoneMinder's `ZM_WATCH_MAX_DELAY` default is 45 |
 
 Separately from the watchdog, a reconciliation loop runs every 60 seconds (after
 a 45-second startup delay) and brings running daemons back in line with the

@@ -74,6 +74,9 @@ pub struct MonitorResponse {
     pub default_player: Option<String>,
     pub go2rtc_enabled: i8,
     pub go2rtc_disable_back_channel: i8,
+    /// Worker threads are pinned to the CPUs that share a cache with the
+    /// capture thread.
+    pub cpu_affinity: i8,
     /// Stream source channel. Replaces the old `RTSP2WebStream` column, which
     /// ZoneMinder renamed to `StreamChannel` in 1.37.79.
     pub stream_channel: String,
@@ -236,6 +239,7 @@ impl MonitorResponse {
             &mut self.path,
             &mut self.second_path,
             &mut self.control_address,
+            &mut self.host,
         ]
         .into_iter()
         .flatten()
@@ -320,6 +324,7 @@ impl From<monitors::Model> for MonitorResponse {
             default_player: model.default_player,
             go2rtc_enabled: model.go2_rtc_enabled,
             go2rtc_disable_back_channel: model.go2_rtc_disable_back_channel,
+            cpu_affinity: model.cpu_affinity,
             stream_channel: enum_str(&model.stream_channel),
             save_jpe_gs: model.save_jpe_gs,
             video_writer: model.video_writer,
@@ -444,6 +449,8 @@ mod tests {
         m.path = Some("rtsp://admin:hunter2@cam/1".into());
         m.second_path = Some("rtsp://admin:hunter2@cam/2".into());
         m.control_address = Some("admin:hunter2@cam".into());
+        // A Remote monitor's credentials go in front of its host.
+        m.host = Some("admin:hunter2@10.0.0.5".into());
         m.onvif_url = "http://admin:hunter2@cam/onvif/device_service".into();
         m.hide_credentials();
         let json = serde_json::to_string(&m).unwrap();

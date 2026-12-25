@@ -13,8 +13,8 @@ create-missing = false
 [output.html]
 default-theme = "zm"
 preferred-dark-theme = "zm"
-git-repository-url = "https://github.com/SteveGilvarry/zm-api"
-edit-url-template = "https://github.com/SteveGilvarry/zm-api/edit/master/book/{path}"
+git-repository-url = "https://github.com/ZoneMinder/zm-api"
+edit-url-template = "https://github.com/ZoneMinder/zm-api/edit/master/book/{path}"
 additional-css = ["assets/zm.css"]
 no-section-label = true
 # The API reference is a self-contained page that renders openapi.json; mdBook

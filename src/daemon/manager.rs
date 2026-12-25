@@ -1358,6 +1358,15 @@ impl DaemonManager {
                     debug!("Skipping zm_rtsp_server: ZM_MIN_RTSP_PORT is not set");
                     continue;
                 }
+                // Optional: only with neolink installed and a ZoneMinder new
+                // enough (1.39.62) to have the script.
+                "zmneolink"
+                    if !gates.neolink
+                        || !self.config.resolve_daemon_path(daemon.command).exists() =>
+                {
+                    debug!("Skipping zmneolink.pl: no neolink at ZM_PATH_NEOLINK");
+                    continue;
+                }
                 _ => {}
             }
 
@@ -1413,6 +1422,7 @@ impl DaemonManager {
             zm_telemetry_data,
             zm_run_audit,
             zm_min_rtsp_port,
+            neolink_path,
         ) = tokio::join!(
             read_bool_config(db, "ZM_OPT_CONTROL"),
             read_bool_config(db, "ZM_OPT_TRIGGERS"),
@@ -1420,7 +1430,14 @@ impl DaemonManager {
             read_bool_config(db, "ZM_TELEMETRY_DATA"),
             read_bool_config(db, "ZM_RUN_AUDIT"),
             crate::repo::config::get_config_value(db, "ZM_MIN_RTSP_PORT"),
+            crate::repo::config::get_config_value(db, "ZM_PATH_NEOLINK"),
         );
+        // A value in zm.conf or conf.d wins over the database, as for zmpkg.pl.
+        let neolink_path = crate::configure::zmconf::ZmConfig::load()
+            .get("ZM_PATH_NEOLINK")
+            .map(str::to_string)
+            .or(neolink_path.ok().flatten());
+        let neolink = neolink_installed(neolink_path.as_deref());
         let zm_rtsp_server = rtsp_port_configured(zm_min_rtsp_port.ok().flatten().as_deref());
 
         let (server_zmstats, server_zmaudit, server_zmtrigger, server_zmeventnotification) =
@@ -1457,6 +1474,7 @@ impl DaemonManager {
             zm_telemetry_data,
             zm_run_audit,
             zm_rtsp_server,
+            neolink,
             server_zmstats,
             server_zmaudit,
             server_zmtrigger,
@@ -1848,31 +1866,26 @@ impl DaemonManager {
         self.check_for_hung_processes(max_delay).await
     }
 
-    /// Check for processes that appear to be hung: a `zmc` whose capture
-    /// heartbeat has gone stale, or any daemon whose CPU time has stopped
-    /// advancing when no heartbeat can be read for it.
+    /// Check for video daemons that appear to be hung: a `zmc` whose capture
+    /// heartbeat has gone stale, or one whose CPU time has stopped advancing
+    /// when no heartbeat can be read for it. Like `zmwatch.pl`, it leaves the
+    /// others alone: they sleep between jobs, so an idle one is healthy.
     async fn check_for_hung_processes(&self, max_delay: std::time::Duration) -> Vec<String> {
         let mut hung = Vec::new();
         let shm_dir = self.shm_dir();
         let mut processes = self.processes.write().await;
 
         for (id, process) in processes.iter_mut() {
+            if !is_video_daemon(id) {
+                continue;
+            }
+
             // Update activity tracking: the shared-memory heartbeat where
             // there is one, CPU time otherwise.
             let heartbeat = capture_heartbeat_age(process, &shm_dir, max_delay);
             process.set_heartbeat_age(heartbeat);
             if heartbeat.is_none() {
                 process.check_activity();
-            }
-
-            // The zm-infer daemon sleeps on GPU waits (blocking-sync) when idle, so
-            // its CPU time barely advances and appears_hung would false-positive.
-            // Its gray-hang liveness is instead enforced by the daemon's own
-            // watchdog (it exits when inference has been in flight for
-            // --watchdog-sec with none finishing), which check_daemons then
-            // restarts — so the CPU heuristic is skipped here.
-            if id.starts_with("zm-infer") {
-                continue;
             }
 
             // Check if process appears hung
@@ -2345,54 +2358,59 @@ impl DaemonManager {
             None => None,
         };
         let mut value = match stored {
-            Some(row) => match serde_json::from_str::<serde_json::Value>(&row.graph_json) {
-                Ok(graph) if crate::service::zmnext::graph::validate_graph(&graph).is_ok() => {
-                    // A worker that reads a plain pipeline gets the values in
-                    // place; a configure keeps the references.
-                    match self
-                        .graph_secrets(monitor_id, rt, graph, !configure_form)
-                        .await
-                    {
-                        Ok((graph, map)) => {
-                            graph_secrets = map;
-                            pipeline::compose_pipeline(
-                                monitor_id,
-                                &clean_url,
-                                &username,
-                                &password,
-                                &graph,
-                                &zone_specs,
-                                &rt.config.pipeline,
-                                mode,
-                                &events_root,
-                            )
-                            .unwrap_or_else(default)
-                        }
-                        Err(e) => {
-                            error!(
-                                "zm-next: monitor {monitor_id} stored pipeline graph needs \
+            Some(row) => {
+                match serde_json::from_str::<serde_json::Value>(&row.graph_json).map(|mut graph| {
+                    crate::service::zmnext::graph::prepare_stored(&mut graph);
+                    graph
+                }) {
+                    Ok(graph) if crate::service::zmnext::graph::validate_graph(&graph).is_ok() => {
+                        // A worker that reads a plain pipeline gets the values in
+                        // place; a configure keeps the references.
+                        match self
+                            .graph_secrets(monitor_id, rt, graph, !configure_form)
+                            .await
+                        {
+                            Ok((graph, map)) => {
+                                graph_secrets = map;
+                                pipeline::compose_pipeline(
+                                    monitor_id,
+                                    &clean_url,
+                                    &username,
+                                    &password,
+                                    &graph,
+                                    &zone_specs,
+                                    &rt.config.pipeline,
+                                    mode,
+                                    &events_root,
+                                )
+                                .unwrap_or_else(default)
+                            }
+                            Err(e) => {
+                                error!(
+                                    "zm-next: monitor {monitor_id} stored pipeline graph needs \
                                  secrets that can't be loaded ({e}); using the default \
                                  generated pipeline"
-                            );
-                            default()
+                                );
+                                default()
+                            }
                         }
                     }
-                }
-                Ok(_) => {
-                    warn!(
+                    Ok(_) => {
+                        warn!(
                         "zm-next: monitor {monitor_id} stored pipeline graph failed validation; \
                          using the default generated pipeline"
                     );
-                    default()
-                }
-                Err(e) => {
-                    warn!(
+                        default()
+                    }
+                    Err(e) => {
+                        warn!(
                         "zm-next: monitor {monitor_id} stored pipeline graph is not valid JSON \
                          ({e}); using the default generated pipeline"
                     );
-                    default()
+                        default()
+                    }
                 }
-            },
+            }
             None => default(),
         };
 
@@ -2403,6 +2421,7 @@ impl DaemonManager {
             u32::from(monitor.width),
             u32::from(monitor.height),
             &events_root.join("plates").join(monitor_id.to_string()),
+            &events_root.join("snapshots").join(monitor_id.to_string()),
         );
 
         // Shared inference (Phase 1): when enabled, route detection to the per-GPU
@@ -3118,6 +3137,7 @@ pub(crate) fn validate_daemon_spec(command: &str, args: &[String]) -> Result<(),
         | "zmtelemetry.pl"
         | "zmtrigger.pl"
         | "zmeventnotification.pl"
+        | "zmneolink.pl"
         | "zm_rtsp_server" => {
             if args.is_empty() {
                 Ok(())
@@ -3371,6 +3391,13 @@ fn parse_zm_bool(value: &str) -> bool {
     )
 }
 
+/// Whether the daemon reads a camera without pause, so that a spell with no
+/// CPU time means it is stuck. `zm-infer` works only when a frame arrives, and
+/// has a watchdog of its own.
+fn is_video_daemon(id: &str) -> bool {
+    id.starts_with("zmc ") || id.starts_with("zm-core ")
+}
+
 /// Read a `ZM_*` config key and interpret it as a boolean.
 ///
 /// Returns false on missing key, parse failure, or DB error — matching upstream
@@ -3488,6 +3515,8 @@ struct StartupGates {
     zm_run_audit: bool,
     /// `ZM_MIN_RTSP_PORT` is set, so the RTSP restream server runs.
     zm_rtsp_server: bool,
+    /// neolink is installed, so `neolink://` cameras can be served.
+    neolink: bool,
     server_zmstats: bool,
     server_zmaudit: bool,
     server_zmtrigger: bool,
@@ -3501,6 +3530,30 @@ fn rtsp_port_configured(value: Option<&str>) -> bool {
         None | Some("") => false,
         Some(v) => v.parse::<u32>().map(|p| p != 0).unwrap_or(true),
     }
+}
+
+/// Whether neolink can be run, by the rule ZoneMinder's `neolink_binary` uses:
+/// an absolute path of plain characters to an executable file. With no setting
+/// at all, ZoneMinder looks where its packages expect it.
+fn neolink_installed(path: Option<&str>) -> bool {
+    let path = path.unwrap_or("/usr/bin/neolink");
+    let plain = path.starts_with('/')
+        && path.len() > 1
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '/' | '-'));
+    plain && is_executable(path)
+}
+
+#[cfg(unix)]
+fn is_executable(path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
 }
 
 /// Extract monitor ID from daemon arguments.
@@ -3705,6 +3758,31 @@ mod stored_input_tests {
     fn a_device_that_breaks_out_of_its_quotes_is_refused() {
         let m = monitor("/dev/video0'; touch /tmp/pwned; '", None);
         assert!(unsafe_monitor_inputs(&m, None).is_err());
+    }
+
+    #[test]
+    fn a_neolink_camera_may_be_started() {
+        let m = monitor("", Some("neolink://10.0.0.5/main"));
+        assert!(unsafe_monitor_inputs(&m, None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neolink_counts_as_installed_only_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("neolink");
+        std::fs::write(&bin, "").unwrap();
+        let mode = |m| std::fs::set_permissions(&bin, PermissionsExt::from_mode(m)).unwrap();
+        let path = bin.to_str().unwrap();
+        mode(0o644);
+        assert!(!neolink_installed(Some(path)));
+        mode(0o755);
+        assert!(neolink_installed(Some(path)));
+        // Turned off, not absolute, a directory, or with shell characters.
+        for bad in ["", "neolink", dir.path().to_str().unwrap(), "/bin/sh;id"] {
+            assert!(!neolink_installed(Some(bad)), "{bad}");
+        }
     }
 
     #[test]
@@ -3991,6 +4069,7 @@ mod tests {
         // zma no longer runs per monitor (#160).
         assert!(validate_daemon_spec("zma", &args(&["-m", "3"])).is_err());
         assert!(validate_daemon_spec("zm_rtsp_server", &[]).is_ok());
+        assert!(validate_daemon_spec("zmneolink.pl", &[]).is_ok());
         assert!(validate_daemon_spec("zm_rtsp_server", &args(&["-x"])).is_err());
         assert!(validate_daemon_spec("zmcontrol.pl", &args(&["--id", "3"])).is_ok());
         assert!(validate_daemon_spec("zmtrack.pl", &args(&["-m", "3"])).is_ok());
@@ -4658,6 +4737,32 @@ mod tests {
         );
         off.register_daemon(stale()).await;
         assert!(off.hung_candidates(max).await.is_empty());
+    }
+
+    /// `zmfilter.pl`, `zmtelemetry.pl` and an unused `zmcontrol.pl` sleep far
+    /// longer than the watchdog's limit, so idle CPU says nothing about them.
+    #[tokio::test]
+    async fn only_video_daemons_can_be_hung() {
+        let max = Duration::from_secs(30);
+        let manager = DaemonManager::new(DaemonConfig::default(), None);
+        for (id, monitor_id) in [
+            ("zmc -m 7", Some(7)),
+            ("zm-core --monitor-id 8", Some(8)),
+            ("zm-infer", None),
+            ("zmstats.pl", None),
+            ("zmtelemetry.pl", None),
+            ("zmfilter.pl --filter_id=1 --daemon", None),
+            ("zmcontrol.pl --id 72", Some(72)),
+        ] {
+            let command = id.split(' ').next().unwrap();
+            let mut p = ManagedProcess::new(id, id, command, vec![], true, monitor_id);
+            p.set_state(ProcessState::Running);
+            p.last_active_at = Some(std::time::Instant::now() - max - Duration::from_secs(1));
+            manager.register_daemon(p).await;
+        }
+        let mut hung = manager.hung_candidates(max).await;
+        hung.sort();
+        assert_eq!(hung, ["zm-core --monitor-id 8", "zmc -m 7"]);
     }
 
     /// A `zmc` is judged by the heartbeat in its shared memory when the

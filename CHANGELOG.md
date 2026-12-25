@@ -8,7 +8,168 @@ recognisable path forward.
 
 ## [Unreleased]
 
+**Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2
+accepted 1.39.57. On anything older than 1.39.62 this version answers 503 and
+changes nothing.
+
 ### Added
+- **Media tokens** (#304). `POST /api/v3/auth/media-token` returns a token that
+  lasts 15 minutes by default and goes in media URLs as `?st=`, so the access
+  token no longer has to. One token covers thumbnails, snapshots, video, live
+  streams, `EventSource` and the WebRTC WebSocket. It can only read, JSON routes
+  refuse it, and it ends when the user logs out. `?token=` still works for
+  existing clients.
+- Generated videos (`GET /api/v3/events/{id}/videos/{name}`) can be downloaded
+  with `?st=`.
+- `cpu_affinity` on monitors, which keeps a monitor's worker threads on its
+  capture CPU.
+- Reolink cameras that have no RTSP. A monitor's path can be a `neolink://` URL,
+  and in takeover mode zm-api runs `zmneolink.pl` when neolink is installed.
+  This has not been tried with a real camera.
+
+### Changed
+- The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+
+## [3.0.0-alpha.2]
+
+**If you run 3.0.0-alpha.1, upgrade now.** This release fixes security problems
+in it, two of them serious. On a server with zm-next, someone allowed to edit a
+monitor could run code as the service's account. That account could become root
+the next time the package was installed or upgraded.
+
+Installing for the first time? You need ZoneMinder 1.39.57 or newer. Read
+"Before you install" in the
+[alpha.1 notes](https://github.com/ZoneMinder/zm-api/releases/tag/v3.0.0-alpha.1)
+first, but install this version.
+
+### Upgrading from alpha.1
+- Install the new package over the old one. Your settings and signing keys are
+  kept, and the database does not change. The service restarts, so in takeover
+  mode the cameras stop recording for a few seconds.
+- **If the `admin` password is still `admin`**, you can log in only from the
+  server itself. Change the password there. A Docker container's host counts as
+  another machine.
+- **If a proxy on the same server** passes requests to zm-api, it must send
+  `X-Forwarded-For`. Without it every visitor counts as local.
+- **If you use zm-next**, update it too. zm-api refuses the dangerous pipelines
+  itself, and the new zm-next refuses them as well.
+- Everyone has to log in again at least every 30 days.
+- The known issues in the alpha.1 notes still apply.
+
+### Security
+- **Installing or upgrading the package could be turned against root.**
+  `setup-instance.sh` created keys and changed ownership as root inside
+  directories the service account can write to, so that account could plant a
+  link and take over a file of root's. Root now touches only the two top
+  directories, and the service account makes its own keys. A `ZM_PATH_SOCKS`
+  with shell characters in it is ignored.
+- **A zm-next pipeline could load any library on the server.** Someone allowed
+  to edit a monitor could name a plugin path or a `decode_path` in its pipeline
+  graph and run code as the service account. Both are refused, snapshots go
+  only under the events directory, and a stored secret can't be kept while its
+  destination is changed.
+- **The default `admin`/`admin` login works only from the server itself** until
+  the password is changed. Set `server.allow_stock_password` to accept it from
+  anywhere.
+- **Sessions end.** Tokens can be refreshed for 30 days after a login
+  (`server.session_max_days`), where before a stolen refresh token could be kept
+  alive for ever.
+- Disabling or deleting an account in ZoneMinder or the database now ends its
+  tokens and links within 10 seconds. Before, access tokens lasted until they
+  expired.
+- `?token=` is accepted on `GET` and `HEAD` only.
+- A login takes as long for an unknown user as for a known one, whatever bcrypt
+  cost the stored password has.
+- **Users limited to some monitors** could reach others through notifications,
+  event data, tags, snapshots and a monitor's file path. Those now follow the
+  same limits as the monitors themselves. Setting up a monitor action needs
+  `Control: View`.
+- Camera and server host names are checked, more cloud metadata addresses are
+  blocked, and passwords are masked in the monitor `host` field, ONVIF errors
+  and private config settings.
+- One slow or idle client can no longer hold an RTSP connection or an event
+  export open for ever, and one user can't take every WebRTC or export slot.
+  Live streams that never send a keyframe no longer use unlimited memory.
+- `/var/lib/zm-api` and `/var/log/zm-api` are closed to other accounts, the TLS
+  account keys are private, and the service no longer has `CAP_SYS_PTRACE`.
+- Published packages are built without a restored build cache.
+
+### Changed
+- A user created without a `system` level gets `None`.
+- `POST /api/v3/monitors/{id}/snapshot` no longer leaves the file on the server
+  or returns `X-Snapshot-Path`.
+- One user can run 2 event exports at once, out of 4 for the server.
+
+## [3.0.0-alpha.1]
+
+First Rust release, replacing ZoneMinder's Perl/PHP/CGI API surface with a
+single native service. It talks directly to an existing ZoneMinder
+MySQL/MariaDB database and ships in **passive mode**, serving only the REST API
+so it can be installed alongside a running ZoneMinder without touching its
+daemons.
+
+### Before you install
+- **ZoneMinder 1.39.57 or newer is required**, which today means a development
+  build. On an older database, including the stable 1.38 and 1.36 releases,
+  zm-api answers 503 and changes nothing. Upgrade ZoneMinder first; zm-api then
+  adopts its database on first start. Don't run `zm-api-db bridge` under a
+  ZoneMinder you still use. The camera's sub stream needs 1.39.60.
+- **Back up the database first.** This is an alpha.
+- zm-api starts in passive mode, so the package cannot disturb a running
+  ZoneMinder. `zm-api-takeover` hands supervision to zm-api, or back, in one
+  command.
+- This is the first release, so some entries below are fixes to code no release
+  ever carried.
+
+### Known issues
+- The access token is still part of the URL for thumbnails, snapshots,
+  downloads and the WebRTC WebSocket, so it can end up in proxy logs (#304).
+- The schema mirrors ZoneMinder 1.39.57. Columns added since, such as
+  `Monitors.CPUAffinity`, are not in the API yet.
+- There are no packages for RHEL, Rocky or Alma, and none for arm64 on Fedora
+  or openSUSE (#317).
+- There is no apt, dnf or zypper repository yet, so you download each new
+  version from the release page yourself (#68).
+- Live H.265 in Safari has not been checked.
+
+### Added
+- **REST API** under `/api/v3` for monitors, events, frames, zones, groups,
+  users, storage, controls, PTZ presets, and configuration — with an
+  auto-generated OpenAPI 3 spec at `/api-docs/openapi.json` and Swagger UI at
+  `/swagger-ui`.
+- **Live streaming** over WebRTC and HLS, sourced from zmc's per-monitor stream
+  socket (video and audio on one connection with a HELLO codec handshake).
+- **Event playback** — VOD, fragmented-MP4 streaming, thumbnails, and motion
+  synopsis.
+- **Authentication and authorisation** — RS256 JWTs with separate access and
+  refresh key pairs, server-side revocation, feature-level RBAC, and row-level
+  monitor ACLs.
+- **Daemon supervision (takeover mode)** — one native supervisor replacing both
+  `zmdc.pl` and `zmwatch.pl`, with exponential backoff, database
+  reconciliation, REST daemon control, and a `zmdc.sock` compatibility shim.
+  `zm-api-takeover` switches a host between modes in one command, either way.
+- **Retention** — automatic recording cleanup bounded by free-space floor, age,
+  and per-storage quota, deleting media and database rows together.
+- **ONVIF** device discovery, media profiles, PTZ, and event pull-point.
+- **Natural-language event search** over MariaDB 11.8 native vectors.
+- **Object-detection registry** — CRUD over ZoneMinder 1.39's `AI_Datasets`,
+  `AI_Models`, and `AI_Object_Classes`, plus the per-monitor detection columns.
+- **Packaging** for Debian/Ubuntu (`.deb`), Fedora/openSUSE (`.rpm`), and
+  Arch (`PKGBUILD`), with a systemd unit, per-install JWT key generation, and
+  built-in TLS/ACME.
+
+- **Live view of the camera's sub stream.** `?stream=secondary` on
+  `GET /api/v3/live/{monitor_id}/webrtc/ws`,
+  `POST /api/v3/live/{monitor_id}/webrtc/whep` and
+  `POST /api/v3/live/{monitor_id}/rtsp/link` plays the monitor's Source
+  Second Path, as the camera encoded it. A grid of tiles no longer has to
+  pull every camera's main stream (#228). Each answer names the stream
+  served: `stream` in the WebSocket's `ready` message and in the RTSP link
+  response, and the `X-ZM-Stream` header on WHEP. A monitor with no sub
+  stream serves `primary` instead of failing. Needs ZoneMinder 1.39.60 or
+  later, where zmc relays the second stream on
+  `stream_{id}_secondary.sock`. HLS and snapshots stay on the main stream.
+  `GET /api/v3/live/sources` now has a `stream` on each source.
 
 - **Live detection boxes.** `GET /api/v3/monitors/{monitor_id}/detections` is
   a server-sent event stream of the boxes a zm-next worker finds, for drawing
@@ -310,6 +471,9 @@ recognisable path forward.
   code. `docs/` is now the contributor-facing plan tree only.
 - The OpenAPI spec is exported in CI and attached to each release, alongside a
   `SHA256SUMS` file covering every artifact.
+- **Signed release files.** The release workflow signs every package and
+  `SHA256SUMS`, and checks each signature before it publishes. Check a download
+  with `gh attestation verify`; the install guide has the command (#68).
 - Release notes are taken from this file's entry for the tag, falling back to
   GitHub's generated commit list only when there isn't one.
 - `scripts/check-version-consistency.sh`, run in CI before any package is built,
@@ -353,6 +517,133 @@ recognisable path forward.
 
 - `zm-api-takeover --check` runs the pre-flight checks and changes nothing.
   `--force` takes over despite a failed check.
+
+### Changed
+
+- Releases carry a `.deb` for each of Ubuntu 26.04, Ubuntu 24.04 and Debian 13, on amd64 and arm64. The release is in the file name, for example `zm-api_3.0.0_debian-13_arm64.deb`. Until now the only `.deb` was built on Ubuntu 24.04 and its FFmpeg dependencies did not resolve anywhere else.
+- **CI builds and tests on the current distribution and database releases.**
+  The install test adds Ubuntu 26.04 (amd64 and arm64), Debian 13 on arm64 and
+  Rocky 10, and moves Fedora from 44 to 45. The Fedora release package is now
+  built on Fedora 45. The database compatibility job drops MySQL 8.0, which
+  reached end of life in April 2026, for MySQL 8.4 and 9.7, and adds MariaDB
+  12.3 beside 10.11. PostgreSQL moves from 16 to 18. The unused Ubuntu 22.04
+  and Debian 12 entries are gone from the install test's distro table.
+
+- **zm-api needs ZoneMinder 1.39.57 or newer.** The schema cutover moves
+  from 1.39.41 to 1.39.57, so against an older ZoneMinder database zm-api
+  logs "the ZoneMinder database is at …, older than the 1.39.57 this zm-api
+  needs" at startup and answers 503 until the database catches up. Upgrade
+  ZoneMinder first. zmrepo's Debian and Ubuntu packages are already past
+  1.39.57; its EL and Fedora builds were stuck at 1.39.46 until ZoneMinder
+  #8963 fixed the RPM build.
+
+- **Requests use about a third less CPU.** Measured across 19 read endpoints:
+  1.56x less CPU per request and 1.75x lower median latency. Per-request
+  INFO logs and `#[instrument]` spans are now DEBUG (the bunyan layer wrote
+  a START and END line for every span). Log output to stdout no longer
+  blocks the request. A verified access token is cached until it expires, so
+  its RSA signature is checked once rather than two or three times per
+  request; revocation is still checked on every request. Pooled connections
+  are pinged only after 30 s idle, not before every query.
+
+- **Dependencies brought up to current releases.** Every semver-compatible
+  update was taken, and these crossed a major line: sea-orm and
+  sea-orm-migration 1.1 → 2.0 with sqlx 0.8 → 0.9 (raw statements go through
+  the `*_raw` connection methods, `Value::String` is unboxed, `ExprTrait` is
+  imported where expressions are built), utoipa 5 → 6 with utoipa-swagger-ui
+  9 → 10 (no code changes; `openapi.json` regenerated), quick-xml 0.41 → 0.42
+  (string-based events in the ONVIF parsers), rand 0.9 → 0.10, argon2 0.5 →
+  0.6 (same PHC hashes), sha1/sha2 0.11, chacha20poly1305 0.11, jsonwebtoken
+  11, base64 0.23, tower-http 0.7, garde 0.23, sentry 0.49, jemalloc 0.7,
+  itertools 0.15, tokio-tungstenite 0.30 and axum-test 21. The unused mockall
+  and rstest dev-dependencies and the unused direct rand_core dependency are
+  gone.
+- **webrtc 0.17 → 0.21** (#165). 0.20 rebuilt the crate as an async layer
+  over a Sans-I/O core (`rtc`), so the live WebRTC session was rewritten
+  against it: peer connections come from `PeerConnectionBuilder`, events
+  arrive through one `PeerConnectionEventHandler` instead of per-event
+  closures, and each track writes samples with its own SSRC and the payload
+  type the browser's answer negotiated. Host candidates now come from one UDP
+  socket per interface, IPv4 always and IPv6 when the host can open an IPv6
+  socket. The 0.12-era workaround that synthesised "connected" from the DTLS
+  transport state is gone. The interceptor, webrtc-media, webrtc-util and
+  rcgen dependencies are dropped. The signaling protocol is unchanged.
+- **The crate declares `rust-version = "1.94"`**, which sea-orm 2 and sqlx 0.9
+  need. Debian, Ubuntu, Arch and openSUSE builds already use a toolchain at
+  or past it. EL9's rust-toolset is 1.92, so the RPM builder for Rocky now
+  installs current stable through rustup, as the Debian builders do; building
+  the RPM on EL9 by hand needs the same. The Fedora package and release jobs
+  move from Fedora 41, which is end of life and frozen at rust 1.91, to
+  Fedora 44.
+
+- **`tag_id` that doesn't parse is a 400** (#136). `GET /api/v3/events` used
+  to drop non-numeric values, so `tag_id=abc` quietly became "no tag filter"
+  and returned every event.
+- **BREAKING: `GET /api/v3/monitors` leaves out soft-deleted monitors** (#137).
+  The list had no `Deleted` filter, so a monitor ZoneMinder's web UI had
+  deleted (`Deleted = 1`, the row kept until its events are gone) came back
+  looking live. Pass `include_deleted=true` to list them; each row's `deleted`
+  says which is which. `GET /api/v3/monitors/{id}` still returns a soft-deleted
+  monitor, so its page loads while its events exist.
+- **BREAKING: frames are addressed by event and frame number.** ZoneMinder
+  1.39.36 drops `Frames.Id` and makes `(EventId, FrameId)` the primary key,
+  so `FrameResponse.id` is gone and `GET`/`PATCH`/`DELETE
+  /api/v3/frames/{id}` become `/api/v3/frames/{event_id}/{frame_id}`.
+  `GET /api/v3/frames/{id}/image` is removed; `GET
+  /api/v3/events/{id}/frames/{fid}/image` serves the same image.
+- **BREAKING: `Libvlc` is no longer a monitor, preset or control type.**
+  ZoneMinder 1.39.38 removes the Libvlc and NVSocket capture methods and
+  converts existing rows to Ffmpeg.
+- **`type` on controls is accepted and ignored.** ZoneMinder 1.39.39 drops
+  `Controls.Type`, which nothing ever read. Create and update still accept the
+  field, so existing clients keep working, and `ControlResponse.type` is
+  always `null`.
+- **BREAKING: `frame_skip` is gone from monitor requests and responses.**
+  ZoneMinder 1.39.24 drops `Monitors.FrameSkip`, and zm-api now mirrors that
+  update, so `MonitorResponse` no longer carries the field and create/update
+  ignore it. `motion_frame_skip` is unchanged.
+- **BREAKING: six `operationId`s renamed** (#32). They were duplicated, which
+  meant a generated client silently got one method and lost the other, so this
+  had to change — but it renames methods for anyone already generating against
+  the spec.
+  <br>`list_models` → `list_ai_models`, `create_model` → `create_ai_model`,
+  `get_model` → `get_ai_model`, `update_model` → `update_ai_model`,
+  `delete_model` → `delete_ai_model` (the AI registry; the camera-model routes
+  keep the plain names). `update_state` on `/monitors/{id}/state` →
+  `update_monitor_state`, and on `/states/{id}` → `update_state_preset`.
+  <br>The compatibility gate did not catch this on its first run — it compared
+  paths, response shapes and schemas but not operation ids. It does now, which
+  is how the list above was produced.
+- **BREAKING: `rate_limit_per_second` renamed to `rate_limit_period_secs`**
+  (#70). The old name read as a rate and meant a period. It is still accepted
+  as an alias, so no configuration needs changing, but the old spelling is
+  misleading enough that it should not be used in new files.
+
+- **BREAKING: `GET /api/v3/me` returns a wrapper, not a bare user.** As of
+  `5ce04e5` the response is `MeResponse` — `{ user, issued_at, expires_at,
+  token_type }` — where it was previously `UserResponse` with the eight
+  permission columns at the top level. This shipped without a changelog entry
+  and broke zm-web's permission gating: reading the wrapper as a user finds no
+  permission columns, and absent columns fail closed to `None`, so the camera
+  wall and every edit control disappeared.
+  <br>Clients should read `response.user`. Accepting both shapes is worth it
+  while older backends are still deployed.
+- **BREAKING: the project is named `zm-api` throughout, including on disk.**
+  The binary is `/usr/bin/zm-api`, config lives in `/etc/zm-api/`, state in
+  `/var/lib/zm-api/`, logs in `/var/log/zm-api/`, and the unit is
+  `zm-api.service`; the helpers are `zm-api-db` and `zm-api-takeover`, and the
+  man pages match. The distribution packages were already called `zm-api` — only
+  what they installed disagreed. Nothing has been released, so there is no
+  upgrade path to migrate; a pre-release install should be removed and
+  reinstalled. The Rust crate is still imported as `zm_api`, which is the normal
+  Cargo mapping for a hyphenated package name.
+- `packaging/install.sh` rewritten for source installs: it now matches the
+  package layout, installs the man pages and `zm-api-db`, and runs
+  `setup-instance.sh` to generate JWT keys. Previously it installed the unit to a
+  different directory than the packages, never generated keys, and left a
+  freshly "installed" service unable to sign a token.
+- Removed the dead `[package.metadata.rpm]` block from `Cargo.toml`; nothing
+  invoked cargo-rpm, and it duplicated `packaging/rpm/zm-api.spec`.
 
 ### Fixed
 
@@ -773,6 +1064,8 @@ recognisable path forward.
   `ZM_PATH_MAP`) for each running `zmc` past its startup grace, and falls back
   to CPU time only when there is no segment to read — an unreadable segment is
   not treated as hung, so a wrong path cannot restart every camera each tick.
+  Only `zmc` and `zm-core` are judged. `zmfilter.pl`, `zmtelemetry.pl` and
+  `zmcontrol.pl` sleep between jobs, and the watchdog restarted them for it.
 - **The audit no longer closes or deletes a video-only event that zmc is still
   writing** (#124). Frame freshness (#96) is blind to an event that has no
   `Frames` rows at all, so such an event was deleted as empty, or closed as
@@ -1247,173 +1540,3 @@ recognisable path forward.
   denied" naming nothing actionable.
 - `docs/tls.md` claimed the systemd unit uses `DynamicUser`; it runs as
   `User=zoneminder`.
-
-### Changed
-
-- Releases carry a `.deb` for each of Ubuntu 26.04, Ubuntu 24.04 and Debian 13, on amd64 and arm64. The release is in the file name, for example `zm-api_3.0.0_debian-13_arm64.deb`. Until now the only `.deb` was built on Ubuntu 24.04 and its FFmpeg dependencies did not resolve anywhere else.
-- **CI builds and tests on the current distribution and database releases.**
-  The install test adds Ubuntu 26.04 (amd64 and arm64), Debian 13 on arm64 and
-  Rocky 10, and moves Fedora from 44 to 45. The Fedora release package is now
-  built on Fedora 45. The database compatibility job drops MySQL 8.0, which
-  reached end of life in April 2026, for MySQL 8.4 and 9.7, and adds MariaDB
-  12.3 beside 10.11. PostgreSQL moves from 16 to 18. The unused Ubuntu 22.04
-  and Debian 12 entries are gone from the install test's distro table.
-
-- **zm-api needs ZoneMinder 1.39.57 or newer.** The schema cutover moves
-  from 1.39.41 to 1.39.57, so against an older ZoneMinder database zm-api
-  logs "the ZoneMinder database is at …, older than the 1.39.57 this zm-api
-  needs" at startup and answers 503 until the database catches up. Upgrade
-  ZoneMinder first. zmrepo's Debian and Ubuntu packages are already past
-  1.39.57; its EL and Fedora builds were stuck at 1.39.46 until ZoneMinder
-  #8963 fixed the RPM build.
-
-- **Requests use about a third less CPU.** Measured across 19 read endpoints:
-  1.56x less CPU per request and 1.75x lower median latency. Per-request
-  INFO logs and `#[instrument]` spans are now DEBUG (the bunyan layer wrote
-  a START and END line for every span). Log output to stdout no longer
-  blocks the request. A verified access token is cached until it expires, so
-  its RSA signature is checked once rather than two or three times per
-  request; revocation is still checked on every request. Pooled connections
-  are pinged only after 30 s idle, not before every query.
-
-- **Dependencies brought up to current releases.** Every semver-compatible
-  update was taken, and these crossed a major line: sea-orm and
-  sea-orm-migration 1.1 → 2.0 with sqlx 0.8 → 0.9 (raw statements go through
-  the `*_raw` connection methods, `Value::String` is unboxed, `ExprTrait` is
-  imported where expressions are built), utoipa 5 → 6 with utoipa-swagger-ui
-  9 → 10 (no code changes; `openapi.json` regenerated), quick-xml 0.41 → 0.42
-  (string-based events in the ONVIF parsers), rand 0.9 → 0.10, argon2 0.5 →
-  0.6 (same PHC hashes), sha1/sha2 0.11, chacha20poly1305 0.11, jsonwebtoken
-  11, base64 0.23, tower-http 0.7, garde 0.23, sentry 0.49, jemalloc 0.7,
-  itertools 0.15, tokio-tungstenite 0.30 and axum-test 21. The unused mockall
-  and rstest dev-dependencies and the unused direct rand_core dependency are
-  gone.
-- **webrtc 0.17 → 0.21** (#165). 0.20 rebuilt the crate as an async layer
-  over a Sans-I/O core (`rtc`), so the live WebRTC session was rewritten
-  against it: peer connections come from `PeerConnectionBuilder`, events
-  arrive through one `PeerConnectionEventHandler` instead of per-event
-  closures, and each track writes samples with its own SSRC and the payload
-  type the browser's answer negotiated. Host candidates now come from one UDP
-  socket per interface, IPv4 always and IPv6 when the host can open an IPv6
-  socket. The 0.12-era workaround that synthesised "connected" from the DTLS
-  transport state is gone. The interceptor, webrtc-media, webrtc-util and
-  rcgen dependencies are dropped. The signaling protocol is unchanged.
-- **The crate declares `rust-version = "1.94"`**, which sea-orm 2 and sqlx 0.9
-  need. Debian, Ubuntu, Arch and openSUSE builds already use a toolchain at
-  or past it. EL9's rust-toolset is 1.92, so the RPM builder for Rocky now
-  installs current stable through rustup, as the Debian builders do; building
-  the RPM on EL9 by hand needs the same. The Fedora package and release jobs
-  move from Fedora 41, which is end of life and frozen at rust 1.91, to
-  Fedora 44.
-
-- **`tag_id` that doesn't parse is a 400** (#136). `GET /api/v3/events` used
-  to drop non-numeric values, so `tag_id=abc` quietly became "no tag filter"
-  and returned every event.
-- **BREAKING: `GET /api/v3/monitors` leaves out soft-deleted monitors** (#137).
-  The list had no `Deleted` filter, so a monitor ZoneMinder's web UI had
-  deleted (`Deleted = 1`, the row kept until its events are gone) came back
-  looking live. Pass `include_deleted=true` to list them; each row's `deleted`
-  says which is which. `GET /api/v3/monitors/{id}` still returns a soft-deleted
-  monitor, so its page loads while its events exist.
-- **BREAKING: frames are addressed by event and frame number.** ZoneMinder
-  1.39.36 drops `Frames.Id` and makes `(EventId, FrameId)` the primary key,
-  so `FrameResponse.id` is gone and `GET`/`PATCH`/`DELETE
-  /api/v3/frames/{id}` become `/api/v3/frames/{event_id}/{frame_id}`.
-  `GET /api/v3/frames/{id}/image` is removed; `GET
-  /api/v3/events/{id}/frames/{fid}/image` serves the same image.
-- **BREAKING: `Libvlc` is no longer a monitor, preset or control type.**
-  ZoneMinder 1.39.38 removes the Libvlc and NVSocket capture methods and
-  converts existing rows to Ffmpeg.
-- **`type` on controls is accepted and ignored.** ZoneMinder 1.39.39 drops
-  `Controls.Type`, which nothing ever read. Create and update still accept the
-  field, so existing clients keep working, and `ControlResponse.type` is
-  always `null`.
-- **BREAKING: `frame_skip` is gone from monitor requests and responses.**
-  ZoneMinder 1.39.24 drops `Monitors.FrameSkip`, and zm-api now mirrors that
-  update, so `MonitorResponse` no longer carries the field and create/update
-  ignore it. `motion_frame_skip` is unchanged.
-- **BREAKING: six `operationId`s renamed** (#32). They were duplicated, which
-  meant a generated client silently got one method and lost the other, so this
-  had to change — but it renames methods for anyone already generating against
-  the spec.
-  <br>`list_models` → `list_ai_models`, `create_model` → `create_ai_model`,
-  `get_model` → `get_ai_model`, `update_model` → `update_ai_model`,
-  `delete_model` → `delete_ai_model` (the AI registry; the camera-model routes
-  keep the plain names). `update_state` on `/monitors/{id}/state` →
-  `update_monitor_state`, and on `/states/{id}` → `update_state_preset`.
-  <br>The compatibility gate did not catch this on its first run — it compared
-  paths, response shapes and schemas but not operation ids. It does now, which
-  is how the list above was produced.
-- **BREAKING: `rate_limit_per_second` renamed to `rate_limit_period_secs`**
-  (#70). The old name read as a rate and meant a period. It is still accepted
-  as an alias, so no configuration needs changing, but the old spelling is
-  misleading enough that it should not be used in new files.
-
-- **BREAKING: `GET /api/v3/me` returns a wrapper, not a bare user.** As of
-  `5ce04e5` the response is `MeResponse` — `{ user, issued_at, expires_at,
-  token_type }` — where it was previously `UserResponse` with the eight
-  permission columns at the top level. This shipped without a changelog entry
-  and broke zm-web's permission gating: reading the wrapper as a user finds no
-  permission columns, and absent columns fail closed to `None`, so the camera
-  wall and every edit control disappeared.
-  <br>Clients should read `response.user`. Accepting both shapes is worth it
-  while older backends are still deployed.
-- **BREAKING: the project is named `zm-api` throughout, including on disk.**
-  The binary is `/usr/bin/zm-api`, config lives in `/etc/zm-api/`, state in
-  `/var/lib/zm-api/`, logs in `/var/log/zm-api/`, and the unit is
-  `zm-api.service`; the helpers are `zm-api-db` and `zm-api-takeover`, and the
-  man pages match. The distribution packages were already called `zm-api` — only
-  what they installed disagreed. Nothing has been released, so there is no
-  upgrade path to migrate; a pre-release install should be removed and
-  reinstalled. The Rust crate is still imported as `zm_api`, which is the normal
-  Cargo mapping for a hyphenated package name.
-- `packaging/install.sh` rewritten for source installs: it now matches the
-  package layout, installs the man pages and `zm-api-db`, and runs
-  `setup-instance.sh` to generate JWT keys. Previously it installed the unit to a
-  different directory than the packages, never generated keys, and left a
-  freshly "installed" service unable to sign a token.
-- Removed the dead `[package.metadata.rpm]` block from `Cargo.toml`; nothing
-  invoked cargo-rpm, and it duplicated `packaging/rpm/zm-api.spec`.
-
-## [3.0.0-alpha.1]
-
-First Rust release, replacing ZoneMinder's Perl/PHP/CGI API surface with a
-single native service. It talks directly to an existing ZoneMinder
-MySQL/MariaDB database and ships in **passive mode**, serving only the REST API
-so it can be installed alongside a running ZoneMinder without touching its
-daemons.
-
-### Added
-- **REST API** under `/api/v3` for monitors, events, frames, zones, groups,
-  users, storage, controls, PTZ presets, and configuration — with an
-  auto-generated OpenAPI 3 spec at `/api-docs/openapi.json` and Swagger UI at
-  `/swagger-ui`.
-- **Live streaming** over WebRTC and HLS, sourced from zmc's per-monitor stream
-  socket (video and audio on one connection with a HELLO codec handshake).
-- **Event playback** — VOD, fragmented-MP4 streaming, thumbnails, and motion
-  synopsis.
-- **Authentication and authorisation** — RS256 JWTs with separate access and
-  refresh key pairs, server-side revocation, feature-level RBAC, and row-level
-  monitor ACLs.
-- **Daemon supervision (takeover mode)** — one native supervisor replacing both
-  `zmdc.pl` and `zmwatch.pl`, with exponential backoff, database
-  reconciliation, REST daemon control, and a `zmdc.sock` compatibility shim.
-  `zm-api-takeover` switches a host between modes in one command, either way.
-- **Retention** — automatic recording cleanup bounded by free-space floor, age,
-  and per-storage quota, deleting media and database rows together.
-- **ONVIF** device discovery, media profiles, PTZ, and event pull-point.
-- **Natural-language event search** over MariaDB 11.8 native vectors.
-- **Object-detection registry** — CRUD over ZoneMinder 1.39's `AI_Datasets`,
-  `AI_Models`, and `AI_Object_Classes`, plus the per-monitor detection columns.
-- **Packaging** for Debian/Ubuntu (`.deb`), Fedora/RHEL/openSUSE (`.rpm`), and
-  Arch (`PKGBUILD`), with a systemd unit, per-install JWT key generation, and
-  built-in TLS/ACME.
-
-### Notes
-- Upgrading an existing ZoneMinder database requires
-  `zm-api-db bridge -u mysql://...` before first start. Only a fresh, empty
-  database should use `zm-api-db up`.
-- Passive mode is the install-time default so the package cannot disturb a
-  running ZoneMinder. Takeover is the intended destination — one native
-  supervisor replacing `zmdc.pl` and `zmwatch.pl` — and `zm-api-takeover`
-  switches either way in one command.

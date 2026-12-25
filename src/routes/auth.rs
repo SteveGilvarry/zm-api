@@ -21,6 +21,12 @@ pub fn add_routers(router: axum::Router<AppState>, state: AppState) -> axum::Rou
         .route("/api/v3/auth/refresh", post(auth::refresh_token))
         // Logout to invalidate the current session
         .route("/api/v3/auth/logout", get(auth::logout).layer(authed()))
+        // Short-lived token for media URLs. Header token only, so one media
+        // token can't mint the next.
+        .route(
+            "/api/v3/auth/media-token",
+            post(crate::handlers::media_links::create_media_token).layer(authed()),
+        )
         // Self-service account endpoints: any authenticated user may read
         // their own account and rotate their own password.
         .route("/api/v3/me", get(auth::me).layer(authed()))

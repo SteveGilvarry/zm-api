@@ -453,11 +453,26 @@ fn synopsis_nodes(monitor_id: u32) -> [Value; 2] {
 /// Give the synopsis stages what only the monitor knows: the decoded frame
 /// size (`review_export`, `motion_pixel_diff`; from `Monitors.Width/Height`,
 /// the capture resolution `decode_ffmpeg` outputs at `scale: orig`) and the
-/// plate directory. A value already set in the graph is kept. With no frame
-/// size known (0), nothing is set and `review_export` buffers nothing.
-pub fn fill_monitor_frame(doc: &mut Value, width: u32, height: u32, plate_dir: &Path) {
-    fn walk(node: &mut Value, width: u32, height: u32, plate_dir: &str) {
+/// plate directory; and `store_snapshot` its directory. A frame size already
+/// set in the graph is kept, a directory never is. With no frame size known
+/// (0), none is set and `review_export` buffers nothing.
+pub fn fill_monitor_frame(
+    doc: &mut Value,
+    width: u32,
+    height: u32,
+    plate_dir: &Path,
+    snapshot_dir: &Path,
+) {
+    fn walk(node: &mut Value, width: u32, height: u32, plate_dir: &str, snapshot_dir: &str) {
         let kind = node.get("kind").and_then(Value::as_str).map(str::to_string);
+        if kind.as_deref() == Some("store_snapshot") {
+            if let Some(obj) = node.as_object_mut() {
+                let cfg = obj.entry("cfg").or_insert_with(|| json!({}));
+                if let Some(c) = cfg.as_object_mut() {
+                    c.insert("root".into(), json!(snapshot_dir));
+                }
+            }
+        }
         if matches!(
             kind.as_deref(),
             Some("review_export") | Some("motion_pixel_diff")
@@ -477,11 +492,7 @@ pub fn fill_monitor_frame(doc: &mut Value, width: u32, height: u32, plate_dir: &
                         }
                     }
                     let exports = c.get("plate_export").and_then(Value::as_bool) == Some(true);
-                    let no_dir = c
-                        .get("plate_dir")
-                        .and_then(Value::as_str)
-                        .is_none_or(str::is_empty);
-                    if kind.as_deref() == Some("motion_pixel_diff") && exports && no_dir {
+                    if kind.as_deref() == Some("motion_pixel_diff") && exports {
                         c.insert("plate_dir".into(), json!(plate_dir));
                     }
                 }
@@ -489,14 +500,15 @@ pub fn fill_monitor_frame(doc: &mut Value, width: u32, height: u32, plate_dir: &
         }
         if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
             for child in children.iter_mut() {
-                walk(child, width, height, plate_dir);
+                walk(child, width, height, plate_dir, snapshot_dir);
             }
         }
     }
     let plate_dir = plate_dir.to_string_lossy().into_owned();
+    let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
     if let Some(plugins) = doc.get_mut("plugins").and_then(Value::as_array_mut) {
         for p in plugins.iter_mut() {
-            walk(p, width, height, &plate_dir);
+            walk(p, width, height, &plate_dir, &snapshot_dir);
         }
     }
 }
@@ -1632,7 +1644,13 @@ mod tests {
             Path::new("/e"),
             Analysis::Synopsis,
         );
-        fill_monitor_frame(&mut doc, 1920, 1080, Path::new("/e/plates/3"));
+        fill_monitor_frame(
+            &mut doc,
+            1920,
+            1080,
+            Path::new("/e/plates/3"),
+            Path::new("/e/snapshots/3"),
+        );
         fn check(node: &Value, seen: &mut Vec<String>) {
             let kind = node["kind"].as_str().unwrap_or_default();
             let allowed: Option<&[&str]> = match kind {
@@ -1678,7 +1696,13 @@ mod tests {
             { "kind": "decode_ffmpeg", "children": [
                 { "kind": "motion_pixel_diff", "cfg": { "plate_export": true, "frame_width": 640 } } ] }
         ] } ] });
-        fill_monitor_frame(&mut doc, 1920, 1080, Path::new("/e/plates/3"));
+        fill_monitor_frame(
+            &mut doc,
+            1920,
+            1080,
+            Path::new("/e/plates/3"),
+            Path::new("/e/snapshots/3"),
+        );
         let kids = &doc["plugins"][0]["children"];
         let review = &kids[0]["children"][0]["cfg"];
         assert_eq!(
@@ -1696,8 +1720,32 @@ mod tests {
 
         // Unknown size: nothing set.
         let mut doc = json!({ "plugins": [ { "kind": "review_export", "cfg": {} } ] });
-        fill_monitor_frame(&mut doc, 0, 0, Path::new("/p"));
+        fill_monitor_frame(&mut doc, 0, 0, Path::new("/p"), Path::new("/s"));
         assert!(doc["plugins"][0]["cfg"].get("frame_width").is_none());
+    }
+
+    /// Where a worker writes images is the server's choice, not the graph's.
+    #[test]
+    fn fill_sets_the_image_directories_whatever_the_graph_says() {
+        let mut doc = json!({ "plugins": [
+            { "kind": "store_snapshot", "cfg": { "root": "/etc" }, "children": [
+                { "kind": "motion_pixel_diff",
+                  "cfg": { "plate_export": true, "plate_dir": "/etc" } } ] },
+            { "kind": "store_snapshot" }
+        ] });
+        fill_monitor_frame(
+            &mut doc,
+            640,
+            480,
+            Path::new("/e/plates/3"),
+            Path::new("/e/snapshots/3"),
+        );
+        assert_eq!(doc["plugins"][0]["cfg"]["root"], "/e/snapshots/3");
+        assert_eq!(doc["plugins"][1]["cfg"]["root"], "/e/snapshots/3");
+        assert_eq!(
+            doc["plugins"][0]["children"][0]["cfg"]["plate_dir"],
+            "/e/plates/3"
+        );
     }
 
     #[test]

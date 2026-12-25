@@ -12,6 +12,8 @@ use crate::dto::response::notifications::NotificationResponse;
 use crate::entity::notifications;
 use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::server::state::AppState;
+use crate::service::monitor_acl::MonitorScope;
+use crate::util::authz::Level;
 use crate::util::utc_to_datetime;
 
 /// Who is asking: their id, and whether they are a System editor.
@@ -61,11 +63,46 @@ pub async fn get(state: &AppState, caller: Caller, id: u32) -> AppResult<Notific
     ))
 }
 
+/// The monitor list to store when `wanted` is asked for. To whatever sends the
+/// pushes an empty list means every monitor, so for a caller who can't see
+/// them all it becomes the ones they can.
+fn monitor_list(scope: &MonitorScope, wanted: Option<&str>) -> AppResult<Option<String>> {
+    let Some(mut visible) = scope.visible_ids(Level::View) else {
+        return Ok(wanted.map(str::to_string));
+    };
+    let ids: Vec<u32> = wanted
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok())
+        .collect();
+    if let Some(id) = ids.iter().find(|id| !visible.contains(id)) {
+        return Err(AppError::BadRequestError(format!(
+            "monitor {id} does not exist"
+        )));
+    }
+    if !ids.is_empty() {
+        return Ok(wanted.map(str::to_string));
+    }
+    if visible.is_empty() {
+        // No monitor has this id.
+        visible.push(0);
+    }
+    visible.sort_unstable();
+    let list: Vec<String> = visible.iter().map(u32::to_string).collect();
+    Ok(Some(list.join(",")))
+}
+
+/// Whether a stored list means every monitor.
+fn covers_all(list: Option<&str>) -> bool {
+    list.is_none_or(|l| l.split(',').all(|id| id.trim().is_empty()))
+}
+
 /// Register a token, or update its row if it is already registered. The
 /// bool is whether a row was created.
 pub async fn upsert(
     state: &AppState,
     caller: Caller,
+    scope: &MonitorScope,
     req: CreateNotificationRequest,
 ) -> AppResult<(bool, NotificationResponse)> {
     let owner = match req.user_id {
@@ -76,6 +113,7 @@ pub async fn upsert(
         .filter(notifications::Column::Token.eq(req.token.as_str()))
         .one(state.db())
         .await?;
+    let stored_list = existing.as_ref().and_then(|row| row.monitor_list.clone());
     let (created, mut am) = match existing {
         Some(row) if !caller.owns(&row) => {
             return Err(AppError::PermissionDeniedError(
@@ -98,8 +136,8 @@ pub async fn upsert(
     };
     am.user_id = Set(owner);
     am.platform = Set(req.platform.as_str().into());
-    if let Some(v) = req.monitor_list {
-        am.monitor_list = Set(Some(v));
+    if req.monitor_list.is_some() || covers_all(stored_list.as_deref()) {
+        am.monitor_list = Set(monitor_list(scope, req.monitor_list.as_deref())?);
     }
     if let Some(v) = req.interval {
         am.interval = Set(v);
@@ -130,6 +168,7 @@ pub async fn upsert(
 pub async fn update(
     state: &AppState,
     caller: Caller,
+    scope: &MonitorScope,
     id: u32,
     req: UpdateNotificationRequest,
 ) -> AppResult<NotificationResponse> {
@@ -153,7 +192,7 @@ pub async fn update(
         am.platform = Set(v.as_str().into());
     }
     if let Some(v) = req.monitor_list {
-        am.monitor_list = Set(v);
+        am.monitor_list = Set(monitor_list(scope, v.as_deref())?);
     }
     if let Some(v) = req.interval {
         am.interval = Set(v);

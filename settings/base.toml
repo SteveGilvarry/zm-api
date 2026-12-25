@@ -25,6 +25,21 @@ allowed_origins = []
 # Override per-host with: APP_SERVER__PUBLIC_PREFIX=/zm
 public_prefix = ""
 
+# How long after a login its tokens can go on being refreshed, in days. After
+# that the user signs in again. 0 means for ever.
+#
+# Override per-host with: APP_SERVER__SESSION_MAX_DAYS=90
+session_max_days = 30
+
+# ZoneMinder is installed with the login admin/admin. Until that password is
+# changed, zm-api accepts it only from this host, and answers 403 to anyone
+# else. A request that came through a proxy counts as someone else's when the
+# proxy says so (X-Forwarded-For and the like, which Apache adds by itself and
+# nginx only when told to). true accepts it from anywhere.
+#
+# Override per-host with: APP_SERVER__ALLOW_STOCK_PASSWORD=true
+allow_stock_password = false
+
 # Serving the zm-web browser UI from this binary, instead of putting nginx in
 # front of both. One process, no CORS (the UI and the API share an origin by
 # construction), and TLS is already handled by [server.tls] / [server.acme].

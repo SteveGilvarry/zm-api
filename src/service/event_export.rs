@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use async_zip::tokio::write::ZipFileWriter;
 use async_zip::{Compression, ZipDateTime, ZipDateTimeBuilder, ZipEntryBuilder};
 use futures::io::AsyncWriteExt;
-use tokio::io::{AsyncWrite, DuplexStream};
+use tokio::io::AsyncWrite;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use tracing::warn;
 
@@ -101,7 +101,7 @@ pub async fn write(
     state: AppState,
     exports: Vec<Export>,
     parts: Vec<ExportPart>,
-    pipe: DuplexStream,
+    pipe: impl AsyncWrite + Unpin,
 ) {
     if let Err(e) = write_zip(&state, &exports, &parts, pipe).await {
         warn!("event export cut short: {e}");

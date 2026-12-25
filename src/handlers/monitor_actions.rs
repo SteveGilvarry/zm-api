@@ -1,6 +1,7 @@
 //! `/api/v3/monitors/{id}/actions`: ZoneMinder 1.39.30's MonitorActions
-//! (#179). Editing is Monitors-gated; running a Manual action is
-//! Control-gated, on the monitor and on the target.
+//! (#179). Editing is Monitors-gated, and setting up an action needs Control
+//! too, since an event then works the target's lights or speaker. Running a
+//! Manual action is Control-gated, on the monitor and on the target.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -16,6 +17,17 @@ use crate::error::{AppError, AppResponseError, AppResult};
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
 use crate::service::monitor_actions as svc;
+use crate::util::authz::{Feature, Level};
+use crate::util::claim::UserClaims;
+
+fn require_control(claims: &UserClaims) -> AppResult<()> {
+    if claims.perms.level(Feature::Control) >= Level::View {
+        return Ok(());
+    }
+    Err(AppError::PermissionDeniedError(
+        "View access to Control required".to_string(),
+    ))
+}
 
 /// List a monitor's actions
 #[utoipa::path(
@@ -95,6 +107,7 @@ pub async fn get_action(
     responses(
         (status = 201, description = "Created", body = MonitorActionResponse),
         (status = 400, description = "The target can't perform it", body = AppResponseError),
+        (status = 403, description = "No Control access", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError)
     ),
     tag = "Monitors",
@@ -103,9 +116,11 @@ pub async fn get_action(
 pub async fn create_action(
     State(state): State<AppState>,
     scope: MonitorScope,
+    claims: UserClaims,
     Path(id): Path<u32>,
     Json(req): Json<CreateMonitorActionRequest>,
 ) -> AppResult<(StatusCode, Json<MonitorActionResponse>)> {
+    require_control(&claims)?;
     req.validate().map_err(AppError::InvalidInputError)?;
     Ok((
         StatusCode::CREATED,
@@ -126,6 +141,7 @@ pub async fn create_action(
     responses(
         (status = 200, description = "Updated", body = MonitorActionResponse),
         (status = 400, description = "The target can't perform it", body = AppResponseError),
+        (status = 403, description = "No Control access", body = AppResponseError),
         (status = 404, description = "Not found", body = AppResponseError)
     ),
     tag = "Monitors",
@@ -134,9 +150,11 @@ pub async fn create_action(
 pub async fn update_action(
     State(state): State<AppState>,
     scope: MonitorScope,
+    claims: UserClaims,
     Path((id, action_id)): Path<(u32, u32)>,
     Json(req): Json<UpdateMonitorActionRequest>,
 ) -> AppResult<Json<MonitorActionResponse>> {
+    require_control(&claims)?;
     req.validate().map_err(AppError::InvalidInputError)?;
     Ok(Json(svc::update(&state, &scope, id, action_id, req).await?))
 }

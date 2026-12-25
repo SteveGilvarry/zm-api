@@ -380,6 +380,11 @@ impl Cluster {
             return Some(url.clone());
         }
         let host = hostname.map(str::trim).filter(|h| !h.is_empty())?;
+        // Anything else in there would send users' tokens somewhere else.
+        let Some(host) = crate::util::net_guard::url_host(host) else {
+            tracing::warn!("server {server_id}: its Hostname {host:?} is not a host name");
+            return None;
+        };
         Some(format!("{}://{}:{}", self.scheme, host, self.port))
     }
 
@@ -406,37 +411,6 @@ impl Cluster {
         *self.servers.lock().unwrap() = Some((Instant::now(), rows.clone()));
         Ok(rows)
     }
-}
-
-/// How often a server of a multi-server install re-reads the token floors.
-const REVOCATION_SYNC: Duration = Duration::from_secs(10);
-
-/// Keep this server's token-revocation floors in step with the database.
-///
-/// A logout or password change raises `Users.TokenMinExpiry` and the floor
-/// in the memory of the server that handled it. Access tokens are checked
-/// against memory only, so without this another server would go on accepting
-/// the revoked token until it expired. Floors only rise, so re-reading is
-/// safe to repeat.
-pub fn sync_revocations(
-    db: Arc<DatabaseConnection>,
-    revocations: Arc<crate::util::revocation::TokenRevocations>,
-) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(REVOCATION_SYNC);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            match crate::repo::users::token_floors(db.as_ref()).await {
-                Ok(floors) => {
-                    for (uid, floor) in floors {
-                        revocations.revoke(uid, floor);
-                    }
-                }
-                Err(e) => tracing::debug!("re-reading token floors failed: {e}"),
-            }
-        }
-    });
 }
 
 /// The client for requests to the other servers. No overall timeout, because
@@ -571,6 +545,19 @@ mod tests {
         assert!(!skips_peer_storage(&log, "test", Some(1), &st));
         st.server_id = Some(2);
         assert!(!skips_peer_storage(&log, "test", None, &st));
+    }
+
+    /// ZoneMinder's own Servers page checks nothing.
+    #[test]
+    fn a_hostname_that_is_not_one_is_no_address() {
+        let c = cluster(Some(1), &ClusterConfig::default());
+        for bad in ["evil.example/x?", "zm2@evil.example", "zm2:81"] {
+            assert_eq!(c.base_url(2, Some(bad)), None, "{bad}");
+        }
+        assert_eq!(
+            c.base_url(2, Some("fe80::1")).as_deref(),
+            Some("https://[fe80::1]:8443")
+        );
     }
 
     #[test]

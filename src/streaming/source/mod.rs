@@ -12,7 +12,9 @@ pub use media::{
 };
 
 // Re-export stream-socket reader types
-pub use stream_socket::{stream_socket_path, SocketEvent, SourceError, StreamSocketReader};
+pub use stream_socket::{
+    stream_socket_path, SocketEvent, SourceError, SourceStream, StreamSocketReader,
+};
 
 // Re-export the monitor EVENT type for DB ingest consumers.
 pub use protocol::MonitorEvent;

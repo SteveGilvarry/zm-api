@@ -15,7 +15,13 @@
 //! ```text
 //! st=1.m.<monitor>.<uid>.<iat>.<exp>.<mac>          live stream of a monitor
 //! st=1.e.<event>.<monitor>.<uid>.<iat>.<exp>.<mac>  one event's recording
+//! st=1.u.<uid>.<iat>.<exp>.<mac>                    any media the user may see
 //! ```
+//!
+//! The last is a media token (`POST /api/v3/auth/media-token`, #304): one
+//! short-lived credential for a page full of thumbnails, in place of the
+//! access token. It names no monitor, so each request is checked against
+//! what its user may see at that moment.
 //!
 //! `mac` is base64url HMAC-SHA256 over everything before it. The key is
 //! derived from the access-token signing key, so every zm-api instance that
@@ -52,7 +58,10 @@ pub const LINK_DEFAULT_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// user's revocation floor, so give each integration its own user.
 pub const LINK_MAX_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-/// What a signed URL opens.
+/// Default lifetime of a media token.
+pub const MEDIA_TOKEN_DEFAULT_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// One monitor's or one event's media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaResource {
     /// One monitor's live media.
@@ -70,10 +79,18 @@ impl MediaResource {
     }
 }
 
+/// What a signed URL opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    One(MediaResource),
+    /// Any media its user may see: a media token.
+    AnyOfUser,
+}
+
 /// A verified signed URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedGrant {
-    pub resource: MediaResource,
+    pub opens: Opens,
     pub uid: u32,
     pub iat: i64,
     pub exp: i64,
@@ -96,18 +113,15 @@ fn derive_key(signing_key: &[u8]) -> [u8; 32] {
 }
 
 fn payload(grant: &SignedGrant) -> String {
-    match grant.resource {
-        MediaResource::Monitor(m) => {
-            format!("1.m.{m}.{}.{}.{}", grant.uid, grant.iat, grant.exp)
-        }
-        MediaResource::Event {
+    let what = match grant.opens {
+        Opens::One(MediaResource::Monitor(m)) => format!("m.{m}"),
+        Opens::One(MediaResource::Event {
             event_id,
             monitor_id,
-        } => format!(
-            "1.e.{event_id}.{monitor_id}.{}.{}.{}",
-            grant.uid, grant.iat, grant.exp
-        ),
-    }
+        }) => format!("e.{event_id}.{monitor_id}"),
+        Opens::AnyOfUser => "u".to_string(),
+    };
+    format!("1.{what}.{}.{}.{}", grant.uid, grant.iat, grant.exp)
 }
 
 fn mac_for(key: &[u8; 32], payload: &str) -> HmacSha256 {
@@ -144,16 +158,22 @@ fn verify_with(key: &[u8; 32], token: &str, now: i64) -> Result<SignedGrant, Ver
     let id32 = |s: &str| s.parse::<u32>().map_err(|_| VerifyError::Malformed);
     let grant = match parts.as_slice() {
         ["1", "m", m, uid, iat, exp] => SignedGrant {
-            resource: MediaResource::Monitor(id32(m)?),
+            opens: Opens::One(MediaResource::Monitor(id32(m)?)),
             uid: id32(uid)?,
             iat: num(iat)?,
             exp: num(exp)?,
         },
         ["1", "e", ev, m, uid, iat, exp] => SignedGrant {
-            resource: MediaResource::Event {
+            opens: Opens::One(MediaResource::Event {
                 event_id: ev.parse().map_err(|_| VerifyError::Malformed)?,
                 monitor_id: id32(m)?,
-            },
+            }),
+            uid: id32(uid)?,
+            iat: num(iat)?,
+            exp: num(exp)?,
+        },
+        ["1", "u", uid, iat, exp] => SignedGrant {
+            opens: Opens::AnyOfUser,
             uid: id32(uid)?,
             iat: num(iat)?,
             exp: num(exp)?,
@@ -177,10 +197,19 @@ pub fn sign(resource: MediaResource, uid: u32, ttl: Duration) -> String {
 
 /// Sign `resource` for `uid`, valid until the unix time `exp`.
 pub fn sign_until(resource: MediaResource, uid: u32, exp: i64) -> String {
+    sign_opening(Opens::One(resource), uid, exp)
+}
+
+/// A media token: any media `uid` may see, until the unix time `exp`.
+pub fn sign_media_token(uid: u32, exp: i64) -> String {
+    sign_opening(Opens::AnyOfUser, uid, exp)
+}
+
+fn sign_opening(opens: Opens, uid: u32, exp: i64) -> String {
     sign_with(
         &KEY,
         &SignedGrant {
-            resource,
+            opens,
             uid,
             iat: crate::util::time::unix_now(),
             exp,
@@ -201,7 +230,7 @@ mod tests {
 
     fn grant(resource: MediaResource, exp: i64) -> SignedGrant {
         SignedGrant {
-            resource,
+            opens: Opens::One(resource),
             uid: 3,
             iat: 1_000,
             exp,
@@ -221,6 +250,24 @@ mod tests {
             let token = sign_with(&KEY_A, &g);
             assert_eq!(verify_with(&KEY_A, &token, 1_500), Ok(g));
         }
+    }
+
+    #[test]
+    fn a_media_token_round_trips_and_is_not_a_monitor_link() {
+        let g = SignedGrant {
+            opens: Opens::AnyOfUser,
+            ..grant(MediaResource::Monitor(1), 2_000)
+        };
+        let token = sign_with(&KEY_A, &g);
+        assert!(token.starts_with("1.u.3.1000.2000."), "{token}");
+        assert_eq!(verify_with(&KEY_A, &token, 1_500), Ok(g));
+        // One monitor's link can't be turned into a token for everything.
+        let link = sign_with(&KEY_A, &grant(MediaResource::Monitor(1), 2_000));
+        let forged = link.replacen("1.m.1.", "1.u.", 1);
+        assert_eq!(
+            verify_with(&KEY_A, &forged, 1_500),
+            Err(VerifyError::BadSignature)
+        );
     }
 
     #[test]

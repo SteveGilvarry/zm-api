@@ -4,7 +4,7 @@ name = "zm-api"
 # history. cargo-deb maps the `-alpha.1` suffix to a Debian `~alpha.1` so it
 # sorts before the eventual 3.0.0. See packaging/rpm/zm-api.spec and
 # packaging/arch/PKGBUILD for the rpm/Arch equivalents, and docs/deployment.md.
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 edition = "2021"
 # tests/*.rs are modules of one integration binary (tests/integration.rs),
 # not one binary each: every extra test binary links the whole crate again.
@@ -14,7 +14,7 @@ autotests = false
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
 description = "A modern REST API for ZoneMinder"
-repository = "https://github.com/SteveGilvarry/zm-api"
+repository = "https://github.com/ZoneMinder/zm-api"
 # The crate ships two binaries (the server `zm-api` and the `fixture-doctor`
 # maintenance tool), so plain `cargo run` is ambiguous without this — keep it
 # defaulting to the server.

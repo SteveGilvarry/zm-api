@@ -16,10 +16,11 @@ use common::fixtures::{insert_monitor, insert_user_with_id, unique_name, RowGuar
 use common::harness::{token_for, TestApp};
 use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde_json::json;
-use zm_api::dto::response::{MediaLinkResponse, RtspLinkResponse};
+use zm_api::dto::response::{MediaLinkResponse, MediaTokenResponse, RtspLinkResponse};
 use zm_api::entity::sea_orm_active_enums::{Events, Monitors, Stream};
+use zm_api::streaming::source::SourceStream;
 use zm_api::util::authz::UserPermissions;
-use zm_api::util::media_url::{sign, sign_until, MediaResource};
+use zm_api::util::media_url::{sign, sign_media_token, sign_until, MediaResource, Opens};
 
 async fn status(app: &TestApp, method: Method, path: &str) -> StatusCode {
     app.request(method, path).send().await.status()
@@ -109,6 +110,61 @@ async fn a_signature_cannot_write_or_mint() {
             "{method} {path}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_media_token_opens_no_json_route_and_cannot_write_or_mint() {
+    let app = TestApp::mock();
+    let st =
+        urlencoding::encode(&sign_media_token(7, zm_api::util::time::unix_now() + 60)).into_owned();
+    // Routes that never look at `st`: no credential at all.
+    for path in ["monitors", "events", "users", "configs", "me", "events/5"] {
+        for param in ["st", "token"] {
+            let path = format!("/api/v3/{path}?{param}={st}");
+            assert_eq!(
+                status(&app, Method::GET, &path).await,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+    }
+    // Beside the media routes, but not media.
+    for (method, path) in [
+        (Method::GET, "live/sessions"),
+        (Method::GET, "snapshots/1"),
+        (Method::POST, "live/1/hls/link"),
+        (Method::POST, "monitors/1/snapshot"),
+        (Method::DELETE, "live/1/stop"),
+        (Method::DELETE, "events/5/videos/a.mp4"),
+    ] {
+        let path = format!("/api/v3/{path}?st={st}");
+        assert_eq!(
+            status(&app, method.clone(), &path).await,
+            StatusCode::FORBIDDEN,
+            "{method} {path}"
+        );
+    }
+    // It isn't an access token, so it can't mint another, in the URL or out.
+    let mint = "/api/v3/auth/media-token";
+    assert_eq!(
+        status(&app, Method::POST, &format!("{mint}?st={st}")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let r = app
+        .post_json(mint, &sign_media_token(7, i64::MAX), &json!({}))
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_expired_media_token_is_unauthorized() {
+    let app = TestApp::mock();
+    let st = sign_media_token(7, zm_api::util::time::unix_now() - 1);
+    let path = format!("/api/v3/events/5/thumbnail?st={}", urlencoding::encode(&st));
+    assert_eq!(
+        status(&app, Method::GET, &path).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 /// A user who may watch streams and events, and a monitor. Each test passes
@@ -301,8 +357,36 @@ async fn an_rtsp_link_is_a_signed_link_to_the_monitor() {
         ))
     );
     let grant = zm_api::util::media_url::verify(&link.token).unwrap();
-    assert_eq!(grant.resource, MediaResource::Monitor(monitor_id));
+    assert_eq!(grant.opens, Opens::One(MediaResource::Monitor(monitor_id)));
     assert_eq!(grant.uid, UID);
+    assert_eq!(link.stream, SourceStream::Primary);
+
+    // A link to the sub stream says so in its URL. This monitor has no
+    // secondary socket, so the link plays the primary for now.
+    let resp = app
+        .post_json(
+            &format!("/api/v3/live/{monitor_id}/rtsp/link?stream=secondary"),
+            &viewer_token(UID),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK, "{}", resp.text());
+    let link: RtspLinkResponse = resp.json();
+    let st = urlencoding::encode(&link.token).into_owned();
+    assert_eq!(
+        link.url,
+        format!("rtsp://cams.example.com:8554/live/{monitor_id}?st={st}&stream=secondary")
+    );
+    assert_eq!(link.stream, SourceStream::Primary);
+
+    let resp = app
+        .post_json(
+            &format!("/api/v3/live/{monitor_id}/rtsp/link?stream=tertiary"),
+            &viewer_token(UID),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -319,4 +403,133 @@ async fn no_rtsp_link_while_the_server_is_off() {
         )
         .await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+async fn event_on(app: &TestApp, monitor_id: u32) -> (RowGuard, u64) {
+    let event = zm_api::entity::events::ActiveModel {
+        monitor_id: Set(monitor_id),
+        state_id: Set(1),
+        name: Set(unique_name("MediaTokenEvent")),
+        ..Default::default()
+    }
+    .insert(&app.db)
+    .await
+    .expect("event fixture");
+    let id = event.id;
+    let guard = RowGuard::new(format!("Events#{id}"), move |db| async move {
+        let _ = zm_api::entity::events::Entity::delete_by_id(id)
+            .exec(&db)
+            .await;
+    });
+    (guard, id)
+}
+
+/// The answer to a GET, with the ids it was asked about taken out, so answers
+/// about two events can be compared.
+async fn answer(app: &TestApp, path: &str, id: u64) -> (StatusCode, String) {
+    let r = app.request(Method::GET, path).send().await;
+    (r.status(), r.text().replace(&id.to_string(), "ID"))
+}
+
+/// #304: one token for a page of cameras and events, limited to what its user
+/// may see now.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_media_token_opens_what_its_user_may_see_until_logout() {
+    const UID: u32 = 990_779;
+    let app = TestApp::spawn().await;
+    let (_u, _m, seen) = viewer_and_monitor(&app, UID).await;
+    let hidden = insert_monitor(&app.db, "MediaTokenHidden")
+        .await
+        .unwrap()
+        .id;
+    let _h = RowGuard::monitor(hidden);
+    let (_e1, seen_event) = event_on(&app, seen).await;
+    let (_e2, hidden_event) = event_on(&app, hidden).await;
+    // The user's base level shows every monitor; this row takes one away.
+    let permission = zm_api::entity::monitors_permissions::ActiveModel {
+        monitor_id: Set(hidden),
+        user_id: Set(UID),
+        permission: Set(zm_api::entity::sea_orm_active_enums::Permission::None),
+        ..Default::default()
+    }
+    .insert(&app.db)
+    .await
+    .expect("permission fixture");
+    let permission_id = permission.id;
+    let _p = RowGuard::new("Monitors_Permissions", move |db| async move {
+        let _ = zm_api::entity::monitors_permissions::Entity::delete_by_id(permission_id)
+            .exec(&db)
+            .await;
+    });
+
+    let mint = "/api/v3/auth/media-token";
+    for ttl in [59, 3_601] {
+        let r = app
+            .post_json(mint, &viewer_token(UID), &json!({ "ttl_seconds": ttl }))
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{ttl}");
+    }
+    let r = app.post_json(mint, &viewer_token(UID), &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    let minted: MediaTokenResponse = r.json();
+    let left = minted.expires_at - zm_api::util::time::unix_now();
+    assert!((890..=900).contains(&left), "15 minutes, got {left}s");
+    let st = urlencoding::encode(&minted.token).into_owned();
+
+    for path in [
+        format!("monitors/{seen}/snapshot"),
+        format!("events/{seen_event}/thumbnail"),
+        format!("events/{seen_event}/video"),
+        format!("events/{seen_event}/videos/none.mp4"),
+        format!("events/{seen_event}/frames/1/image"),
+        "system/sounds/none.ogg".to_string(),
+        "events/synopsis".to_string(),
+    ] {
+        let code = status(&app, Method::GET, &format!("/api/v3/{path}?st={st}")).await;
+        assert!(authenticated(code), "{path}: {code}");
+    }
+
+    let code = status(
+        &app,
+        Method::GET,
+        &format!("/api/v3/monitors/{hidden}/snapshot?st={st}"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    // An event on a hidden camera and one that doesn't exist look the same.
+    let missing = 9_999_999_999;
+    let at = |id: u64| format!("/api/v3/events/{id}/thumbnail?st={st}");
+    let hidden_answer = answer(&app, &at(hidden_event), hidden_event).await;
+    assert_eq!(hidden_answer.0, StatusCode::NOT_FOUND);
+    assert_eq!(hidden_answer, answer(&app, &at(missing), missing).await);
+
+    // Losing Events access takes effect at once, whatever the token.
+    let set_events = |level| {
+        let db = app.db.clone();
+        async move {
+            zm_api::entity::users::ActiveModel {
+                id: Set(UID),
+                events: Set(level),
+                ..Default::default()
+            }
+            .update(&db)
+            .await
+            .unwrap();
+        }
+    };
+    set_events(Events::None).await;
+    assert_eq!(
+        status(&app, Method::GET, &at(seen_event)).await,
+        StatusCode::FORBIDDEN
+    );
+    set_events(Events::View).await;
+
+    // Logging out ends it with the user's other tokens.
+    let r = app.get("/api/v3/auth/logout", &viewer_token(UID)).await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        status(&app, Method::GET, &at(seen_event)).await,
+        StatusCode::UNAUTHORIZED
+    );
 }

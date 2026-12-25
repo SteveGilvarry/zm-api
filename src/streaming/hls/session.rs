@@ -17,6 +17,10 @@ use crate::configure::streaming::HlsConfig;
 use crate::streaming::source::VideoPacket;
 use crate::streaming::source::{AudioCodec, AudioPacket};
 
+/// The most of an unfinished segment to hold, per live session. Twenty seconds
+/// between keyframes at 50 Mbit/s, more than any camera should send.
+const MAX_OPEN_SEGMENT: usize = 128 * 1024 * 1024;
+
 /// HLS session for a single monitor
 pub struct HlsSession {
     monitor_id: u32,
@@ -45,6 +49,7 @@ impl HlsSession {
     pub fn new(monitor_id: u32, config: &HlsConfig, base_url: &str, has_audio: bool) -> Self {
         let target_duration = Duration::from_secs(config.segment_duration_seconds as u64);
         let mut segmenter = HlsSegmenter::new(monitor_id, target_duration);
+        segmenter.limit_open_segment(MAX_OPEN_SEGMENT);
         segmenter.set_expect_audio(has_audio);
 
         let mut playlist_generator = PlaylistGenerator::new(

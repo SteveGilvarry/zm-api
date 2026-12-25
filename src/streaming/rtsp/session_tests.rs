@@ -2,7 +2,7 @@
 //! client) and probed with raw requests for the error paths.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -25,6 +25,10 @@ struct Fake {
     valid: Arc<AtomicBool>,
     packets: broadcast::Sender<VideoPacket>,
     reauth: Duration,
+    /// How long a link lasts, in seconds.
+    ttl: i64,
+    /// The stream each `open` asked for.
+    opened: Arc<Mutex<Vec<SourceStream>>>,
 }
 
 fn is_vcl(codec: VideoCodec, nal: &[u8]) -> bool {
@@ -56,6 +60,8 @@ impl Fake {
             valid: Arc::new(AtomicBool::new(true)),
             packets,
             reauth: Duration::from_secs(60),
+            ttl: 3600,
+            opened: Arc::default(),
         };
         // zmc's stream socket, one NAL per packet, looping the fixture.
         let feed = fake.clone();
@@ -98,7 +104,7 @@ impl Backend for Fake {
         match (token, monitor_id) {
             ("good", 1) if self.valid.load(Ordering::SeqCst) => Ok(Grant {
                 uid: 7,
-                exp: crate::util::time::unix_now() + 3600,
+                exp: crate::util::time::unix_now() + self.ttl,
             }),
             ("good", 1) => Err(401),
             ("good", _) => Err(404),
@@ -106,10 +112,11 @@ impl Backend for Fake {
         }
     }
 
-    async fn open(&self, monitor_id: u32) -> Result<Media, u16> {
+    async fn open(&self, monitor_id: u32, stream: SourceStream) -> Result<Media, u16> {
         if monitor_id != 1 {
             return Err(404);
         }
+        self.opened.lock().unwrap().push(stream);
         Ok(Media {
             codec: self.codec,
             keyframe: self.keyframe(),
@@ -123,6 +130,10 @@ impl Backend for Fake {
     }
 
     fn auth_deadline(&self) -> Duration {
+        Duration::from_millis(500)
+    }
+
+    fn write_timeout(&self) -> Duration {
         Duration::from_millis(500)
     }
 }
@@ -183,6 +194,28 @@ async fn retina_plays_h264() {
     assert_eq!(dims, (64, 64));
     assert!(keys[0], "starts on the cached keyframe");
     assert!(keys.iter().skip(1).any(|k| *k), "later keyframes arrive");
+}
+
+/// A link's `stream=secondary` reaches the backend, and the track URL
+/// carries it too, so the whole session plays from one `open`.
+#[tokio::test]
+async fn a_secondary_link_opens_the_secondary_stream() {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let opened = fake.opened.clone();
+    let port = start(fake).await;
+    let url = format!("rtsp://127.0.0.1:{port}/live/1?st=good&stream=secondary");
+    let (_, keys) = play(&url, 2).await;
+    assert!(keys[0]);
+    assert_eq!(*opened.lock().unwrap(), [SourceStream::Secondary]);
+}
+
+#[tokio::test]
+async fn a_plain_link_opens_the_primary_stream() {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let opened = fake.opened.clone();
+    let port = start(fake).await;
+    play(&format!("rtsp://127.0.0.1:{port}/live/1?st=good"), 2).await;
+    assert_eq!(*opened.lock().unwrap(), [SourceStream::Primary]);
 }
 
 #[tokio::test]
@@ -279,6 +312,115 @@ async fn a_connection_stays_on_its_monitor_and_tcp_only() {
     let (code, text) = exchange(&mut sock, &req("SETUP", &track, 5, tcp)).await;
     assert_eq!(code, 200);
     assert!(text.contains("interleaved=2-3"), "{text}");
+}
+
+/// The RTP timestamp of each frame `stream` sends a viewer who joined on the
+/// keyframe at `keyframe_us`. `true` marks a keyframe. The last frame only
+/// completes the one before it.
+async fn sent_timestamps(keyframe_us: i64, frames: &[(i64, bool)]) -> Vec<u32> {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let nals = nal_units(H264);
+    let idr = *nals.iter().find(|n| is_key(VideoCodec::H264, n)).unwrap();
+    let delta = *nals.iter().find(|n| n[0] & 0x1F == 1).unwrap();
+    let (live, packets) = broadcast::channel(16);
+    for &(timestamp_us, is_keyframe) in frames {
+        live.send(VideoPacket {
+            monitor_id: 1,
+            timestamp_us,
+            data: annexb(if is_keyframe { idr } else { delta }),
+            is_keyframe,
+            codec: VideoCodec::H264,
+        })
+        .unwrap();
+    }
+    drop(live);
+    let media = Media {
+        codec: VideoCodec::H264,
+        keyframe: fake.keyframe(),
+        keyframe_us,
+        packets,
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    stream(
+        fake,
+        "good".into(),
+        1,
+        crate::util::time::unix_now() + 3600,
+        Packetizer::new(VideoCodec::H264, 1, 0),
+        media,
+        0,
+        0,
+        tx,
+        Arc::new(Notify::new()),
+    )
+    .await;
+    let mut sent = Vec::new();
+    while let Ok(pkt) = rx.try_recv() {
+        let rtp = &pkt[4..];
+        // The marker bit is on a frame's last packet.
+        if rtp[1] & 0x80 != 0 {
+            sent.push(u32::from_be_bytes(rtp[4..8].try_into().unwrap()));
+        }
+    }
+    sent
+}
+
+/// The first viewer of a stream waits for its first keyframe, and the frames
+/// that arrive during the wait queue up. They belong before the keyframe, so
+/// the viewer must not get them after it.
+#[tokio::test]
+async fn frames_older_than_the_first_keyframe_are_not_sent() {
+    let sent = sent_timestamps(
+        300_000,
+        &[
+            (100_000, false),
+            (200_000, false),
+            (300_000, true),
+            (400_000, false),
+            (500_000, false),
+            (600_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 9_000, 18_000]);
+}
+
+/// zmc's clock starts again at zero when the camera reconnects. A viewer who
+/// joined an hour in must not get one timestamp for the next hour.
+#[tokio::test]
+async fn timestamps_keep_advancing_when_the_camera_reconnects() {
+    let hour = 3_600_000_000;
+    let sent = sent_timestamps(
+        hour,
+        &[
+            (hour, true),
+            (hour + 100_000, false),
+            (0, true),
+            (100_000, false),
+            (200_000, false),
+            (300_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 9_000, 12_600, 21_600, 30_600]);
+}
+
+/// Frames that arrive out of display order (B-frames) are not a new clock.
+#[tokio::test]
+async fn reordered_frames_keep_their_own_timestamps() {
+    let sent = sent_timestamps(
+        0,
+        &[
+            (0, true),
+            (300_000, false),
+            (100_000, false),
+            (200_000, false),
+            (400_000, false),
+            (500_000, false),
+        ],
+    )
+    .await;
+    assert_eq!(sent, [0, 27_000, 9_000, 18_000, 36_000]);
 }
 
 #[tokio::test]
@@ -395,4 +537,97 @@ async fn a_connection_must_authorize_before_the_deadline() {
 
     let (code, _) = exchange(&mut authed, &req("OPTIONS", "*", cseq + 1, "")).await;
     assert_eq!(code, 200, "an authorized connection stays");
+}
+
+/// A client that asks and never reads the answers can't hold its slot: the
+/// connection ends, and nothing is left writing to it.
+#[tokio::test]
+async fn a_client_that_never_reads_is_dropped() {
+    let (server, client) = tokio::io::duplex(256);
+    let (mut rd, mut wr) = tokio::io::split(client);
+    let served = tokio::spawn(serve(
+        server,
+        Fake::new(VideoCodec::H264, H264),
+        "test".to_string(),
+    ));
+    tokio::spawn(async move {
+        // More than the queue holds.
+        for cseq in 0..5000 {
+            if wr
+                .write_all(req("OPTIONS", "*", cseq, "").as_bytes())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), served)
+        .await
+        .expect("the connection ends")
+        .unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), rd.read_to_end(&mut rest))
+        .await
+        .expect("the socket is closed")
+        .unwrap();
+}
+
+fn session_of(reply: &str) -> String {
+    let line = reply.lines().find_map(|l| l.strip_prefix("Session: "));
+    let id = line.expect("a session").split(';').next().unwrap();
+    format!("Session: {id}\r\n")
+}
+
+/// A URL without the link's token relies on the one the connection showed
+/// earlier. That one has to be good still when playing starts.
+#[tokio::test]
+async fn play_checks_the_link_again() {
+    let fake = Fake::new(VideoCodec::H264, H264);
+    let valid = fake.valid.clone();
+    let port = start(fake).await;
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let bare = format!("rtsp://127.0.0.1:{port}/live/1");
+    let good = format!("{bare}?st=good");
+    let transport = "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n";
+    assert_eq!(
+        exchange(&mut sock, &req("DESCRIBE", &good, 1, "")).await.0,
+        200
+    );
+    let (code, reply) = exchange(&mut sock, &req("SETUP", &good, 2, transport)).await;
+    assert_eq!(code, 200, "{reply}");
+    valid.store(false, Ordering::SeqCst);
+    let play = req("PLAY", &bare, 3, &session_of(&reply));
+    assert_eq!(exchange(&mut sock, &play).await.0, 401);
+    // Good again: the token stays bound to the connection.
+    valid.store(true, Ordering::SeqCst);
+    assert_eq!(exchange(&mut sock, &play).await.0, 200);
+}
+
+/// Showing a link once must not hold the connection open past its expiry.
+#[tokio::test]
+async fn an_idle_connection_ends_when_its_link_expires() {
+    let mut fake = Fake::new(VideoCodec::H264, H264);
+    fake.ttl = 1;
+    let port = start(fake).await;
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let url = format!("rtsp://127.0.0.1:{port}/live/1?st=good");
+    assert_eq!(
+        exchange(&mut sock, &req("DESCRIBE", &url, 1, "")).await.0,
+        200
+    );
+    let mut open = true;
+    for cseq in 2..20 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if exchange(&mut sock, &req("GET_PARAMETER", "*", cseq, ""))
+            .await
+            .0
+            == 0
+        {
+            open = false;
+            break;
+        }
+    }
+    assert!(!open, "keepalives held an expired link's connection");
 }

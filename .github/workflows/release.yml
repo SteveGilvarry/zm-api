@@ -11,7 +11,7 @@ on:
 
 # Read-only by default. The build jobs run third-party actions (toolchain,
 # cache) and build scripts, and none of them needs to write to the repository;
-# only the `release` job, which publishes, is given that below.
+# only the `sign` and `release` jobs are given more, below.
 permissions:
   contents: read
 
@@ -51,8 +51,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The cache the nightly packaging run saves for this release and
-      # architecture. Read only: a release build never writes it.
+      # architecture. Read only, and for dry runs only: it holds compiled
+      # objects, so a package we sign and publish is built without it.
       - name: Restore build cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/e2e-cache
@@ -187,9 +189,6 @@ jobs:
           path: out/*.pkg.tar.zst
           if-no-files-found: error
 
-  # Attach every artifact that built and passed its install test to the GitHub
-  # Release. Runs on tags only; `always()` so a single distro failure still
-  # publishes the rest.
   # The OpenAPI spec as a release asset: lets the API surface be diffed between
   # releases and fed to a client generator without standing a server up.
   openapi:
@@ -214,7 +213,9 @@ jobs:
       - name: Key the build cache to this FFmpeg
         run: echo "FFMPEG_KEY=$(. /etc/os-release; echo "$ID-$VERSION_ID")-avcodec-$(pkg-config --modversion libavcodec)" >> "$GITHUB_ENV"
 
+      # Not for a release, for the same reason as the package builds.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           key: ${{ env.FFMPEG_KEY }}
 
@@ -287,13 +288,19 @@ jobs:
           name: verified-${{ matrix.artifact }}
           path: verified.txt
 
-  release:
-    name: Publish release
+  # Gather every package that passed its install test, and sign the set. This
+  # runs on a dry run too, so signing is tested before a tag depends on it.
+  # `!cancelled()` so one failed distro doesn't hold back the rest. Not
+  # `always()`, which would carry on after someone cancels the run.
+  sign:
+    name: Sign packages
     needs: [deb, rpm, arch, openapi, install-test]
-    permissions:
-      contents: write
-    if: always() && startsWith(github.ref, 'refs/tags/')
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write      # prove to Sigstore which workflow this is
+      attestations: write  # store the signature on this repository
     steps:
       # One directory per artifact, so a package can be matched to its marker.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -308,7 +315,8 @@ jobs:
           for dir in downloaded/*/; do
             name="$(basename "$dir")"
             case "$name" in
-              verified-*|packaging-logs-*) ;;
+              # release-files is this job's own output, there on a re-run.
+              verified-*|packaging-logs-*|release-files) ;;
               deb-*|rpm-*|arch-pkg)
                 if [ -d "downloaded/verified-$name" ]; then
                   cp "$dir"* artifacts/
@@ -317,6 +325,16 @@ jobs:
                 fi ;;
               *) cp "$dir"* artifacts/ ;;
             esac
+          done
+
+      # GitHub turns `~` into `.` in the names of release files. Do it first, so
+      # SHA256SUMS lists the names people download. Package tools read the
+      # version inside the package, not the file name.
+      - name: Use the names GitHub will show
+        run: |
+          for file in artifacts/*~*; do
+            [ -e "$file" ] || continue
+            mv -n "$file" "${file//\~/.}"
           done
 
       - name: List artifacts
@@ -331,6 +349,44 @@ jobs:
             | sort \
             | xargs -r sha256sum > SHA256SUMS
           cat SHA256SUMS
+
+      # Keyless signing: the certificate names this workflow, commit and ref,
+      # and lasts minutes, so there is no private key to keep.
+      - name: Sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/*
+
+      # Check them the way the install guide tells users to.
+      - name: Verify the signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in artifacts/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: artifacts/
+          if-no-files-found: error
+          overwrite: true
+
+  # Attach the signed files to the GitHub Release. Tags only. The condition
+  # names `sign` because a failed distro further up would otherwise skip this.
+  release:
+    name: Publish release
+    needs: sign
+    if: ${{ !cancelled() && needs.sign.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: artifacts
 
       # The hand-written entry for this version, if CHANGELOG.md has one. Falls
       # back to GitHub's generated commit list, which is better than nothing but
@@ -353,7 +409,7 @@ jobs:
           fi
 
       # Pinned to the commit: this step holds a token that can write releases.
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: artifacts/**
           fail_on_unmatched_files: false

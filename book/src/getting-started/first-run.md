@@ -30,6 +30,20 @@ You get back an access token (10 minutes) and a refresh token (1 hour). Send
 `Authorization: Bearer <access_token>` on everything else. See
 [Authentication](../guide/authentication.md).
 
+If the account is still ZoneMinder's default `admin` / `admin`, this works only
+on the server itself. From any other machine it gets a 403. Change the password
+now, with the token you just got:
+
+```bash
+curl -s -X PUT localhost:8080/api/v3/me/password \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"current_password":"admin","new_password":"…"}'
+```
+
+In a container, a request from the host arrives from the bridge address, so it
+counts as another machine. Run the two commands inside the container, or change
+the password in ZoneMinder's own user page.
+
 ## Two things that commonly need setting
 
 **Database.** zm-api reads `/etc/zm/zm.conf` automatically, so on a normal

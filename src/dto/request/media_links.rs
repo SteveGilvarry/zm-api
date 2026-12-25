@@ -10,3 +10,11 @@ pub struct CreateMediaLinkRequest {
     #[garde(inner(range(min = 60, max = 31_536_000)))]
     pub ttl_seconds: Option<u64>,
 }
+
+/// Mint a media token.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema, Validate)]
+pub struct CreateMediaTokenRequest {
+    /// Lifetime in seconds, 60 to 3600 (an hour). Default 900 (15 minutes).
+    #[garde(inner(range(min = 60, max = 3_600)))]
+    pub ttl_seconds: Option<u64>,
+}

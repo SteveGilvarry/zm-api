@@ -168,8 +168,8 @@ pub(crate) async fn detect_version(conn: &DatabaseConnection) -> Result<Option<S
         return Ok(Some(v));
     }
     // 1.39.36 dropped Frames.Id and 1.39.39 Controls.Type; 1.39.35 added
-    // Frames.AudioLevel, 1.39.43 CronJobs, 1.39.55 Filters.AutoTag and 1.39.57
-    // Monitors.ONVIF_Event_Tags.
+    // Frames.AudioLevel, 1.39.43 CronJobs, 1.39.55 Filters.AutoTag, 1.39.57
+    // Monitors.ONVIF_Event_Tags and 1.39.62 Monitors.CPUAffinity.
     let latest = table_exists(conn, "MonitorActions").await?
         && column_exists(conn, "Monitors", "AudioAlarmScore").await?
         && column_exists(conn, "Frames", "AudioLevel").await?
@@ -177,7 +177,8 @@ pub(crate) async fn detect_version(conn: &DatabaseConnection) -> Result<Option<S
         && !column_exists(conn, "Controls", "Type").await?
         && table_exists(conn, "CronJobs").await?
         && column_exists(conn, "Filters", "AutoTag").await?
-        && column_exists(conn, "Monitors", "ONVIF_Event_Tags").await?;
+        && column_exists(conn, "Monitors", "ONVIF_Event_Tags").await?
+        && column_exists(conn, "Monitors", "CPUAffinity").await?;
     Ok(latest.then(|| CUTOVER_ZM_VERSION.to_string()))
 }
 

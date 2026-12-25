@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
     },
-    "version": "3.0.0-alpha.1"
+    "version": "3.0.0-alpha.2"
   },
   "paths": {
     "/api/v3/ai/datasets": {
@@ -788,6 +788,16 @@
               }
             }
           },
+          "403": {
+            "description": "ZoneMinder's stock admin password, from another machine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -830,6 +840,73 @@
           },
           "401": {
             "description": "Unauthorized - Invalid or missing token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
+    "/api/v3/auth/media-token": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Mint a short-lived token for media URLs",
+        "description": "For a web page, whose `<img>`, `<video>`, `<audio>`, `EventSource` and\nWebSocket requests can't send a header. Add it to their URLs as\n`st=<token>`, instead of putting the access token there as `token=`.\n\nIt opens the media the caller may see (thumbnails, snapshots, frames, event\nvideo, live streams, alarm sounds) and nothing else, for reading only. Each\nrequest is checked against the caller's access at that moment, and the token\nstops working when the caller logs out.\n\nFor one long recording, or a player outside the page, mint a link to that\nevent or monitor instead. It can last longer and opens less.",
+        "operationId": "createMediaToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMediaTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The media token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Lifetime out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -5083,7 +5160,7 @@
           "Events Playback"
         ],
         "summary": "Get recorded event video metadata.",
-        "description": "- Requires a valid JWT (header or `?token=`).",
+        "description": "- Requires a valid JWT (header or `?token=`), or a media token or signed link as `?st=`.",
         "operationId": "get_event_info",
         "parameters": [
           {
@@ -8405,7 +8482,7 @@
           "Live Streaming"
         ],
         "summary": "Mint a signed RTSP link to a monitor's live video",
-        "description": "For players that take one URL and can't send headers: Home Assistant's\nstream component, VLC, NVRs. The link opens this monitor's live video and\nnothing else, and stops working when it expires or its user is logged\nout, disabled, or loses Stream access or the monitor. Needs\n`streaming.rtsp.enabled`.",
+        "description": "For players that take one URL and can't send headers: Home Assistant's\nstream component, VLC, NVRs. The link opens this monitor's live video and\nnothing else, and stops working when it expires or its user is logged\nout, disabled, or loses Stream access or the monitor. Needs\n`streaming.rtsp.enabled`.\n\n`?stream=secondary` makes a link to the camera's sub stream.",
         "operationId": "createLiveRtspLink",
         "parameters": [
           {
@@ -8417,6 +8494,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -8717,7 +8808,7 @@
           "Live Streaming"
         ],
         "summary": "Start a WHEP session: the body is the viewer's SDP offer",
-        "description": "Answers `201 Created` with the SDP answer (this side's candidates\nincluded) and the session's URL in `Location`. `406` when the offer can't\nreceive the camera's codec (an H.265 camera, a browser without H.265).",
+        "description": "Answers `201 Created` with the SDP answer (this side's candidates\nincluded) and the session's URL in `Location`. `406` when the offer can't\nreceive the camera's codec (an H.265 camera, a browser without H.265).\n\n`?stream=secondary` asks for the camera's sub stream. The `X-ZM-Stream`\nresponse header names the stream served, which is `primary` when the\nmonitor has no sub stream.",
         "operationId": "whepOffer",
         "parameters": [
           {
@@ -8729,6 +8820,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -8745,7 +8850,15 @@
         },
         "responses": {
           "201": {
-            "description": "SDP answer; session URL in Location",
+            "description": "SDP answer; session URL in Location, stream served in X-ZM-Stream",
+            "headers": {
+              "X-ZM-Stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`primary` or `secondary`"
+              }
+            },
             "content": {
               "application/sdp": {
                 "schema": {
@@ -8912,7 +9025,7 @@
           "Live Streaming"
         ],
         "summary": "WebSocket handler for WebRTC signaling.",
-        "description": "Upgrades to a WebSocket and exchanges WebRTC signaling over JSON **text\nframes**. OpenAPI cannot type WebSocket message bodies, so the message\nschema is documented here and as the `WebRtcSignalingMessage` component.\n\n## Message envelope\n\nEvery frame is a JSON object discriminated by a lowercase `type` field\n(see the `WebRtcSignalingMessage` schema). Note the field casing:\n`icecandidate` (one word) with camelCase `sdpMid` / `sdpMLineIndex`.\n\n## Typical flow (client-initiated, the common path)\n\n1. **Server → client** `{\"type\":\"offer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`\n   — the server sends its SDP offer immediately on connect.\n2. **Client → server** `{\"type\":\"answer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`.\n3. **Both directions** `{\"type\":\"icecandidate\",\"session_id\":\"<id>\",`\n   `\"candidate\":\"candidate:...\",\"sdpMid\":\"0\",\"sdpMLineIndex\":0}` — trickled\n   as discovered.\n4. **Server → client** `{\"type\":\"ready\",\"session_id\":\"<id>\",\"monitor_id\":N,`\n   `\"has_audio\":false}` once media is flowing. `has_audio` tells the client\n   whether an audio track accompanies the video.\n5. **Errors** arrive as `{\"type\":\"error\",\"message\":\"...\"}`.\n6. **Keepalive**: either side may send `{\"type\":\"ping\"}`; the peer replies\n   `{\"type\":\"pong\"}`.",
+        "description": "Upgrades to a WebSocket and exchanges WebRTC signaling over JSON **text\nframes**. OpenAPI cannot type WebSocket message bodies, so the message\nschema is documented here and as the `WebRtcSignalingMessage` component.\n\n## Message envelope\n\nEvery frame is a JSON object discriminated by a lowercase `type` field\n(see the `WebRtcSignalingMessage` schema). Note the field casing:\n`icecandidate` (one word) with camelCase `sdpMid` / `sdpMLineIndex`.\n\n## Typical flow (client-initiated, the common path)\n\n1. **Server → client** `{\"type\":\"offer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`\n   — the server sends its SDP offer immediately on connect.\n2. **Client → server** `{\"type\":\"answer\",\"session_id\":\"<id>\",\"sdp\":\"...\"}`.\n3. **Both directions** `{\"type\":\"icecandidate\",\"session_id\":\"<id>\",`\n   `\"candidate\":\"candidate:...\",\"sdpMid\":\"0\",\"sdpMLineIndex\":0}` — trickled\n   as discovered.\n4. **Server → client** `{\"type\":\"ready\",\"session_id\":\"<id>\",\"monitor_id\":N,`\n   `\"has_audio\":false,\"stream\":\"primary\"}` once media is flowing.\n   `has_audio` tells the client whether an audio track accompanies the\n   video. `stream` is the stream served, which is `primary` when\n   `?stream=secondary` was asked of a monitor with no sub stream.\n5. **Errors** arrive as `{\"type\":\"error\",\"message\":\"...\"}`.\n6. **Keepalive**: either side may send `{\"type\":\"ping\"}`; the peer replies\n   `{\"type\":\"pong\"}`.",
         "operationId": "webrtcSignalingStream",
         "parameters": [
           {
@@ -8924,6 +9037,20 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "`secondary` asks for the camera's sub stream, the monitor's Source\nSecond Path, which suits a grid tile or a slow link. A monitor\nwithout one, or whose sub stream doesn't open, serves the primary\nstream instead. The response names the stream served.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+              "enum": [
+                "primary",
+                "secondary"
+              ]
             }
           }
         ],
@@ -11627,6 +11754,16 @@
               }
             }
           },
+          "403": {
+            "description": "No Control access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Monitor not found",
             "content": {
@@ -11891,6 +12028,16 @@
           },
           "400": {
             "description": "The target can't perform it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No Control access",
             "content": {
               "application/json": {
                 "schema": {
@@ -13096,7 +13243,7 @@
           "Live Streaming"
         ],
         "summary": "Stream a monitor's live detection boxes (server-sent events)",
-        "description": "For drawing boxes over live video. Each event is named `detection`\n(objects) or `motion` (regions that moved) and carries a `LiveDetections`:\nthe boxes found in one analysed frame.\n\nBox coordinates are fractions of the analysed frame, 0 to 1, with the\norigin at the top left. Multiply by the size of the video on screen. This\nholds whichever of the camera's streams was analysed, so a box found on a\nsub stream lands in the right place over the main stream.\n\nA detector reports only frames where it found something. Clear the boxes\nwhen nothing has arrived for about a second. Events are sent as the worker\nreports them, so over a low-latency view (WebRTC) the boxes sit on the\npicture, and over HLS they run ahead of it by the player's delay.\n\nOnly monitors run by a zm-next worker report boxes. Accepts `?token=` for\n`EventSource`. A `lagged` event means the client fell behind and missed\nsome.",
+        "description": "For drawing boxes over live video. Each event is named `detection`\n(objects) or `motion` (regions that moved) and carries a `LiveDetections`:\nthe boxes found in one analysed frame.\n\nBox coordinates are fractions of the analysed frame, 0 to 1, with the\norigin at the top left. Multiply by the size of the video on screen. This\nholds whichever of the camera's streams was analysed, so a box found on a\nsub stream lands in the right place over the main stream.\n\nA detector reports only frames where it found something. Clear the boxes\nwhen nothing has arrived for about a second. Events are sent as the worker\nreports them, so over a low-latency view (WebRTC) the boxes sit on the\npicture, and over HLS they run ahead of it by the player's delay.\n\nOnly monitors run by a zm-next worker report boxes. Accepts a media token (`?st=`)\nor `?token=` for `EventSource`. A `lagged` event means the client fell behind and missed\nsome.",
         "operationId": "streamMonitorDetections",
         "parameters": [
           {
@@ -13176,7 +13323,7 @@
           "Live Streaming"
         ],
         "summary": "Stream a monitor's status changes (server-sent events)",
-        "description": "The first event, `status`, is the current state as a `WorkerStatus`. After\nthat, each event is named by what changed (`hello`, `worker_state`,\n`stream_auth_failed`, `worker_degraded`, `connection_failed`,\n`connection_restored`, `capture_failed`, `capture_resumed`, `disconnected`)\nand carries a `StatusChange`. Accepts `?token=` for `EventSource`.",
+        "description": "The first event, `status`, is the current state as a `WorkerStatus`. After\nthat, each event is named by what changed (`hello`, `worker_state`,\n`stream_auth_failed`, `worker_degraded`, `connection_failed`,\n`connection_restored`, `capture_failed`, `capture_resumed`, `disconnected`)\nand carries a `StatusChange`. Accepts a media token (`?st=`) or `?token=`\nfor `EventSource`.",
         "operationId": "streamMonitorEvents",
         "parameters": [
           {
@@ -13315,7 +13462,7 @@
           "Live Streaming"
         ],
         "summary": "Take a snapshot now on a zm-next monitor",
-        "description": "Asks the monitor's zm-next worker to encode the current frame (its\n`store_snapshot` plugin) and returns the JPEG. Unlike `GET`, which decodes\nthe last cached keyframe here, this is a fresh frame from the pipeline, and\nthe file is also kept wherever the plugin's `root` points. The worker's\nreport comes back in `X-Snapshot-*` headers.",
+        "description": "Asks the monitor's zm-next worker to encode the current frame (its\n`store_snapshot` plugin) and returns the JPEG. Unlike `GET`, which decodes\nthe last cached keyframe here, this is a fresh frame from the pipeline.\nNothing is kept on the server. The worker's report comes back in\n`X-Snapshot-*` headers.",
         "operationId": "takeMonitorSnapshot",
         "parameters": [
           {
@@ -19605,6 +19752,16 @@
           "204": {
             "description": "Deleted snapshot"
           },
+          "403": {
+            "description": "It has events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -19659,6 +19816,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SnapshotResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "It has events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
                 }
               }
             }
@@ -21020,7 +21187,7 @@
           "System"
         ],
         "summary": "An alarm sound",
-        "description": "- A file from ZoneMinder's sounds directory (`ZM_DIR_SOUNDS`), for the\n  watch page to play on alarm when `ZM_WEB_SOUND_ON_ALARM` is on; the\n  option `ZM_WEB_ALARM_SOUND` names the file.\n- Takes `?token=` as well as the header, so an `<audio>` element can load it.",
+        "description": "- A file from ZoneMinder's sounds directory (`ZM_DIR_SOUNDS`), for the\n  watch page to play on alarm when `ZM_WEB_SOUND_ON_ALARM` is on; the\n  option `ZM_WEB_ALARM_SOUND` names the file.\n- Takes a media token (`?st=`) or `?token=` as well as the header, so an\n  `<audio>` element can load it.",
         "operationId": "get_sound",
         "parameters": [
           {
@@ -21592,6 +21759,16 @@
           "204": {
             "description": "Deleted tag"
           },
+          "403": {
+            "description": "The tag is on events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -21646,6 +21823,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The tag is on events the caller can't see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
                 }
               }
             }
@@ -26266,6 +26453,21 @@
           }
         }
       },
+      "CreateMediaTokenRequest": {
+        "type": "object",
+        "description": "Mint a media token.",
+        "properties": {
+          "ttl_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Lifetime in seconds, 60 to 3600 (an hour). Default 900 (15 minutes).",
+            "minimum": 0
+          }
+        }
+      },
       "CreateMenuItemRequest": {
         "type": "object",
         "required": [
@@ -26769,6 +26971,14 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "cpu_affinity": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pin the monitor's capture, decoder, analysis and event threads to the\nCPUs that share a cache with its capture thread (ZoneMinder 1.39.62,\ndefault off). Helps on large servers with several CPU sockets, and can\nlower the frame rate on ordinary ones."
           },
           "decoder": {
             "type": [
@@ -27739,7 +27949,7 @@
               "string",
               "null"
             ],
-            "description": "Comma-separated monitor ids to notify for; empty or absent for all."
+            "description": "Comma-separated monitor ids to notify for; empty or absent for all\nthe caller can see."
           },
           "platform": {
             "$ref": "#/components/schemas/PushPlatform"
@@ -28345,7 +28555,7 @@
         "allOf": [
           {
             "$ref": "#/components/schemas/UserPermissionsInput",
-            "description": "Per-feature permission levels. Omitted features default to `View`."
+            "description": "Per-feature permission levels. Omitted features default to `View`,\nexcept `system`, which defaults to `None`."
           },
           {
             "type": "object",
@@ -31404,6 +31614,26 @@
           }
         }
       },
+      "MediaTokenResponse": {
+        "type": "object",
+        "description": "A short-lived, read-only token for media URLs.",
+        "required": [
+          "token",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time the token stops working. Mint another before then."
+          },
+          "token": {
+            "type": "string",
+            "description": "Add it to a media URL as `st=<token>`.",
+            "example": "1.u.3.1760000000.1760000900.Q2…"
+          }
+        }
+      },
       "MenuItemResponse": {
         "type": "object",
         "required": [
@@ -31927,6 +32157,7 @@
           "wall_clock_timestamps",
           "go2rtc_enabled",
           "go2rtc_disable_back_channel",
+          "cpu_affinity",
           "stream_channel",
           "save_jpe_gs",
           "video_writer",
@@ -32112,6 +32343,11 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "cpu_affinity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Worker threads are pinned to the CPUs that share a cache with the\ncapture thread."
           },
           "decoder": {
             "type": [
@@ -35446,6 +35682,7 @@
         "description": "Signed RTSP links to a monitor's live video, for players that take one\nURL (Home Assistant, VLC, NVRs).",
         "required": [
           "url",
+          "stream",
           "token",
           "expires_at"
         ],
@@ -35454,6 +35691,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix time the link stops working."
+          },
+          "stream": {
+            "$ref": "#/components/schemas/SourceStream",
+            "description": "The stream the link plays now. A link made with `?stream=secondary`\nplays `primary` while the monitor has no sub stream, and moves to\nthe sub stream once the monitor has one."
           },
           "tls_url": {
             "type": [
@@ -36014,6 +36255,14 @@
         "enum": [
           "asc",
           "desc"
+        ]
+      },
+      "SourceStream": {
+        "type": "string",
+        "description": "Which of a monitor's stream sockets to read. zmc serves the monitor's\n`Path` on the primary socket, and relays its `SecondPath` (usually the\ncamera's low-resolution sub stream) on the secondary one. The secondary\nsocket exists only while the monitor has a `SecondPath`.",
+        "enum": [
+          "primary",
+          "secondary"
         ]
       },
       "StartDaemonRequest": {
@@ -38738,6 +38987,14 @@
             "format": "int32",
             "minimum": 0
           },
+          "cpu_affinity": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pin the monitor's capture, decoder, analysis and event threads to the\nCPUs that share a cache with its capture thread (ZoneMinder 1.39.62,\ndefault off). Helps on large servers with several CPU sockets, and can\nlower the frame rate on ordinary ones."
+          },
           "decoder": {
             "type": [
               "string",
@@ -40586,6 +40843,14 @@
           "uid"
         ],
         "properties": {
+          "auth_time": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the user last gave their password (unix seconds). A refreshed\ntoken carries the time of the login it descends from. Absent from\ntokens issued before this field existed."
+          },
           "exp": {
             "type": "integer",
             "format": "int64"
@@ -40969,6 +41234,10 @@
               },
               "session_id": {
                 "type": "string"
+              },
+              "stream": {
+                "$ref": "#/components/schemas/SourceStream",
+                "description": "The stream the session carries. `primary` after asking for\n`secondary` means the monitor has no sub stream to serve."
               },
               "type": {
                 "type": "string",
