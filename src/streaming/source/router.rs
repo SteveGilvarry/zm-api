@@ -2777,6 +2777,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Keeping a monitor is about its primary socket. A viewer of the secondary
+    /// stream gets media, doesn't start the primary's, and is let go when idle.
+    #[tokio::test]
+    async fn a_kept_monitors_secondary_stream_plays_and_is_reaped() {
+        let dir = test_sock_dir("rt_kept_sec");
+        let mut worker = ScriptedWorker::spawn(dir.join("stream_50.sock"));
+        let secondary = spawn_fake_zmc(
+            dir.join("stream_50_secondary.sock"),
+            connect_script(true),
+            false,
+        );
+        let mut router = secondary_router(&dir);
+        let (tx, mut ingested) = mpsc::channel(8);
+        router.set_event_sink(tx);
+        router.keep_events_for(&[50]).await;
+        assert_eq!(worker.next_subscribe().await, Some(EVENTS_ONLY));
+
+        let source = router.acquire(50, SourceStream::Secondary).await.unwrap();
+        assert_eq!(source.stream(), SourceStream::Secondary);
+        let mut cache = source.subscribe_keyframe_cache();
+        tokio::time::timeout(Duration::from_secs(3), cache.wait_for(Option::is_some))
+            .await
+            .expect("media on the secondary stream")
+            .unwrap();
+        assert!(router.is_reader_hot(50, SourceStream::Secondary).await);
+        assert!(!router.is_reader_hot(50, SourceStream::Primary).await);
+
+        drop((cache, source));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while router.is_reader_hot(50, SourceStream::Secondary).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the idle secondary reader ends");
+
+        // The primary outlives it, still for events only.
+        assert!(worker.subscribed.try_recv().is_err());
+        worker.detect().await;
+        assert_eq!(next_ingested(&mut ingested).await, Some(50));
+        worker.task.abort();
+        secondary.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A keyframe cached while someone watched is old by the next viewer.
     #[tokio::test]
     async fn a_kept_monitor_forgets_its_keyframe_when_the_last_viewer_leaves() {
