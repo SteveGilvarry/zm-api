@@ -30,7 +30,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::configure::zmnext::PipelineConfig;
-use crate::entity::sea_orm_active_enums::{Function, Units, ZoneType};
+use crate::entity::sea_orm_active_enums::{Analysing, CheckMethod, Recording, Units, ZoneType};
 use crate::entity::zones;
 
 /// Split any RTSP userinfo out of `url`, returning `(clean_url, credentials)`.
@@ -67,31 +67,30 @@ pub fn split_url_credentials(url: &str) -> (String, Option<(String, String)>) {
 }
 
 /// Recording mode for the merged `store` plugin, derived from the monitor's
-/// ZoneMinder function.
+/// `Recording` and `Analysing` settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreMode {
-    /// No recording at all — live view / detection only (ZM `Monitor`/`None`).
-    /// The generated pipeline omits the `store` plugin entirely.
+    /// No recording at all: live view and detection only. The generated
+    /// pipeline omits the `store` plugin entirely.
     None,
-    /// Gapless segment recording (ZM `Record`).
+    /// Gapless segment recording (what `Function` called `Record`).
     Continuous,
-    /// Triggered pre/post-roll clips only (ZM `Modect`/`Nodect`).
+    /// Triggered pre/post-roll clips only (`Modect`, `Nodect`).
     Event,
-    /// Both continuous segments and triggered clips (ZM `Mocord`).
+    /// Continuous segments that also note what triggered in them, in the same
+    /// file (`Mocord`).
     Both,
 }
 
 impl StoreMode {
-    /// Map a monitor's `Function` to a store mode. `Monitor`/`None` are
-    /// view-only in ZoneMinder and so record nothing here ([`StoreMode::None`]);
-    /// only the explicit recording functions produce a `store` node.
-    pub fn from_function(function: &Function) -> Self {
-        match function {
-            Function::Modect | Function::Nodect => StoreMode::Event,
-            Function::Mocord => StoreMode::Both,
-            Function::Record => StoreMode::Continuous,
-            // Monitor, None: live view / detection only, no recording.
-            _ => StoreMode::None,
+    /// ZoneMinder 1.37 split `Function` into `Capturing`, `Analysing` and
+    /// `Recording`, and its capture process has read only those since.
+    pub fn from_monitor(recording: &Recording, analysing: &Analysing) -> Self {
+        match (recording, analysing) {
+            (Recording::None, _) => StoreMode::None,
+            (Recording::OnMotion, _) => StoreMode::Event,
+            (Recording::Always, Analysing::None) => StoreMode::Continuous,
+            (Recording::Always, Analysing::Always) => StoreMode::Both,
         }
     }
 
@@ -118,8 +117,30 @@ impl StoreMode {
     }
 }
 
+/// What the generated pipeline looks for in the video. Only the default
+/// pipeline follows this; a stored graph says for itself what it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Analysis {
+    /// `Analysing` is `None`: decode nothing, just capture (and record).
+    Off,
+    /// Object detection.
+    Detect,
+    /// Object detection plus the stages motion synopsis is rendered from.
+    Synopsis,
+}
+
+impl Analysis {
+    pub fn from_monitor(analysing: &Analysing, synopsis: bool) -> Self {
+        match (analysing, synopsis) {
+            (Analysing::None, _) => Analysis::Off,
+            (Analysing::Always, false) => Analysis::Detect,
+            (Analysing::Always, true) => Analysis::Synopsis,
+        }
+    }
+}
+
 /// A ZoneMinder zone reduced to what a zm-next zone-consumer needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ZoneSpec {
     pub name: String,
     /// Raw `Coords` string ("x1,y1 x2,y2 ...").
@@ -138,6 +159,9 @@ pub struct ZoneSpec {
     /// pixel zone. `decode_detect` gets this form, because it scales percent
     /// to the frame it decodes, which need not be the monitor's size (#321).
     pub percent_coords: Option<String>,
+    /// The row's id and other limits, in pixels, by ZoneMinder's column names, for
+    /// the `zones` plugin.
+    pub limits: serde_json::Map<String, Value>,
 }
 
 /// Map a ZoneMinder `ZoneType` to the string the zm-next `zones` plugin expects.
@@ -152,10 +176,10 @@ fn zone_type_str(t: &ZoneType) -> &'static str {
     }
 }
 
-/// Reduce SeaORM zone models to [`ZoneSpec`]s, dropping only Inactive zones
-/// (disabled). Detection zones and `Privacy` zones are both kept: the generator
-/// routes detection zones to the `zones`/detect stage and `Privacy` zones to a
-/// `privacy_mask` stage ([`privacy_regions`]).
+/// Reduce SeaORM zone models to [`ZoneSpec`]s. The generator routes `Privacy`
+/// zones to a `privacy_mask` stage ([`privacy_regions`]) and the rest to the
+/// `zones`/detect stage. An Inactive zone is one of the rest: nothing inside it
+/// counts, so leaving it out would raise the alarms it is there to stop.
 ///
 /// Percent coordinates become pixels of the `width` x `height` frame here,
 /// because the `zones` plugin reads pixels only. With no frame size known (0)
@@ -164,7 +188,6 @@ fn zone_type_str(t: &ZoneType) -> &'static str {
 pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -> Vec<ZoneSpec> {
     zones
         .iter()
-        .filter(|z| !matches!(z.r#type, ZoneType::Inactive))
         .map(|z| {
             let percent = matches!(z.units, Units::Percent);
             let sized = width > 0 && height > 0;
@@ -180,6 +203,12 @@ pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -
             } else {
                 None
             };
+            let area = if percent {
+                polygon_area(&parse_coords(&coords))
+            } else {
+                100.0 // the limits are pixel counts already
+            };
+            let limits = zone_limits(z, area);
             ZoneSpec {
                 name: z.name.clone(),
                 coords,
@@ -188,9 +217,54 @@ pub fn zone_specs_from_models(zones: &[zones::Model], width: u32, height: u32) -
                 max_pixel_threshold: z.max_pixel_threshold,
                 percent: percent && !sized,
                 percent_coords,
+                limits,
             }
         })
         .collect()
+}
+
+/// A zone row's id and limits by ZoneMinder's column names. ZoneMinder keeps
+/// the pixel limits of a percent zone as a share of its area (`Zone::Build`);
+/// `area` turns them into pixels. Unset ones are left to the plugin's defaults.
+fn zone_limits(z: &zones::Model, area: f64) -> serde_json::Map<String, Value> {
+    use rust_decimal::prelude::ToPrimitive;
+    let pixels = |v: Option<rust_decimal::Decimal>| {
+        v.and_then(|d| d.to_f64())
+            .map(|v| json!((v.max(0.0) * area / 100.0).round() as u64))
+    };
+    let check = match z.check_method {
+        CheckMethod::AlarmedPixels => "AlarmedPixels",
+        CheckMethod::FilteredPixels => "FilteredPixels",
+        CheckMethod::Blobs => "Blobs",
+    };
+    [
+        ("Id", Some(json!(z.id))),
+        ("CheckMethod", Some(json!(check))),
+        ("MinAlarmPixels", pixels(z.min_alarm_pixels)),
+        ("MaxAlarmPixels", pixels(z.max_alarm_pixels)),
+        ("FilterX", z.filter_x.map(|v| json!(v))),
+        ("FilterY", z.filter_y.map(|v| json!(v))),
+        ("MinFilterPixels", pixels(z.min_filter_pixels)),
+        ("MaxFilterPixels", pixels(z.max_filter_pixels)),
+        ("MinBlobPixels", pixels(z.min_blob_pixels)),
+        ("MaxBlobPixels", pixels(z.max_blob_pixels)),
+        ("MinBlobs", z.min_blobs.map(|v| json!(v))),
+        ("MaxBlobs", z.max_blobs.map(|v| json!(v))),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| Some((k.to_string(), v?)))
+    .collect()
+}
+
+/// Area of a polygon (the shoelace formula).
+fn polygon_area(points: &[[f64; 2]]) -> f64 {
+    let next = points.iter().cycle().skip(1);
+    let twice: f64 = points
+        .iter()
+        .zip(next)
+        .map(|([x1, y1], [x2, y2])| x1 * y2 - x2 * y1)
+        .sum();
+    twice.abs() / 2.0
 }
 
 /// Rewrite a percent `Coords` string as whole pixels of the frame.
@@ -227,8 +301,8 @@ fn pixels_to_percent(coords: &str, width: u32, height: u32) -> String {
 /// * `username` / `password` — RTSP credentials delivered as separate fields so
 ///   they never appear in the (logged/persisted) URL. Empty ⇒ omitted; the
 ///   capture plugin composes a transient credentialed URL only at open time.
-/// * `mode` — recording mode for the merged `store` plugin (from the monitor's
-///   function).
+/// * `mode` — recording mode for the merged `store` plugin.
+/// * `analysis` — what the pipeline looks for ([`Analysis`]).
 /// * `events_root` — media root the `store` plugin writes under. **Must be on
 ///   the same filesystem as the directory zm-api hands back in
 ///   `assign_recording`**, because the worker renames the in-progress file into
@@ -246,7 +320,7 @@ pub fn generate_pipeline(
     cfg: &PipelineConfig,
     mode: StoreMode,
     events_root: &Path,
-    synopsis: bool,
+    analysis: Analysis,
 ) -> Value {
     // Privacy zones can't be masked on a passthrough recording (store records the
     // compressed capture). When any are present, switch to a transcode topology so
@@ -262,8 +336,10 @@ pub fn generate_pipeline(
             mode,
             events_root,
             privacy,
+            analysis,
         );
     }
+    let synopsis = analysis == Analysis::Synopsis;
 
     let mut detect_cfg = json!({
         "model_path": cfg.model_path.to_string_lossy(),
@@ -295,13 +371,16 @@ pub fn generate_pipeline(
     // only decides which FRAMES a plugin sees. `store` must record the captured
     // (main) stream, so it hangs off `capture`; were it under `decode_detect` it
     // would record whatever that stage is fed (the low-res substream).
-    let mut capture_children = vec![json!({
-        "id": "detect",
-        "kind": "decode_detect",
-        "cfg": detect_cfg,
-        "queue_depth": 2,
-    })];
-    // `StoreMode::None` (ZM Monitor/None) records nothing — omit the store node.
+    let mut capture_children = Vec::new();
+    if analysis != Analysis::Off {
+        capture_children.push(json!({
+            "id": "detect",
+            "kind": "decode_detect",
+            "cfg": detect_cfg,
+            "queue_depth": 2,
+        }));
+    }
+    // `StoreMode::None` records nothing — omit the store node.
     if mode.records() {
         capture_children.push(build_store_node(monitor_id, cfg, mode, events_root));
     }
@@ -422,12 +501,12 @@ pub fn fill_monitor_frame(doc: &mut Value, width: u32, height: u32, plate_dir: &
     }
 }
 
-/// Build the **default processing graph** to seed a monitor that's being switched
-/// to zm-next ("make it zm-next"). This is exactly the default generated pipeline
-/// minus the composed `capture`/`store` nodes (compose re-adds those), so a
-/// freshly-migrated monitor behaves identically to the legacy default until the
-/// operator edits its graph. Returns `{ "plugins": [ <processing node>, ... ] }`.
-pub fn default_processing_graph(cfg: &PipelineConfig, synopsis: bool) -> Value {
+/// The processing part of the generated pipeline, which a monitor with no
+/// stored graph runs: everything but the capture and `store` nodes and the
+/// monitor's zones, which [`compose_pipeline`] adds to a stored graph anyway.
+/// A starting point for the operator's own graph.
+/// Returns `{ "plugins": [ <processing node>, ... ] }`.
+pub fn default_processing_graph(cfg: &PipelineConfig, analysis: Analysis) -> Value {
     // Reuse the default generator (single source of truth) with throwaway
     // capture/store inputs, then keep only the processing children.
     let full = generate_pipeline(
@@ -439,7 +518,7 @@ pub fn default_processing_graph(cfg: &PipelineConfig, synopsis: bool) -> Value {
         cfg,
         StoreMode::Continuous,
         Path::new(""),
-        synopsis,
+        analysis,
     );
     let processing: Vec<Value> = full
         .get("plugins")
@@ -461,9 +540,10 @@ pub fn default_processing_graph(cfg: &PipelineConfig, synopsis: bool) -> Value {
 /// plus the monitor-derived capture + store nodes. Capture/credentials and the
 /// `store` recorder are always re-derived here (never persisted); the stored
 /// graph supplies the processing plugins, which become `capture`'s children. ZM
-/// `zones` are injected into any `zones`-kind node in the graph (the motion-path
-/// consumer); object-path rules (`analytics_rules`) are configured in the graph
-/// directly and left untouched.
+/// `zones` are injected into any `zones` node in the graph (the motion-path
+/// consumer) and any `decode_detect` node that has none of its own; object-path
+/// rules (`analytics_rules`) are configured in the graph directly and left
+/// untouched.
 ///
 /// The graph should already be validated ([`super::graph::validate_graph`]);
 /// returns `None` if it has no `plugins` array so the caller can fall back to
@@ -482,16 +562,23 @@ pub fn compose_pipeline(
 ) -> Option<Value> {
     let mut nodes: Vec<Value> = graph_doc.get("plugins")?.as_array()?.clone();
 
-    let zone_json = translate_zones(zones);
-    let privacy = privacy_regions(zones);
-    if !zone_json.is_empty() || !privacy.regions.is_empty() {
-        for node in &mut nodes {
-            inject_zone_config(node, &zone_json, &privacy);
-        }
+    let given = MonitorZones {
+        detect: detect_zones(zones),
+        rows: zones_plugin_rows(zones),
+        privacy: privacy_regions(zones),
+    };
+    for node in &mut nodes {
+        inject_zone_config(node, &given);
+    }
+    if !given.privacy.regions.is_empty() && !nodes.iter().any(|n| has_kind(n, "privacy_mask")) {
+        tracing::error!(
+            "monitor {monitor_id} has privacy zones, but its stored pipeline has no \
+             privacy_mask: they are recorded and shown unmasked"
+        );
     }
 
-    // The recorder is composed from the monitor's Function, never stored.
-    // `StoreMode::None` (ZM Monitor/None) records nothing — omit the store node.
+    // The recorder is composed from the monitor's settings, never stored.
+    // `StoreMode::None` records nothing — omit the store node.
     if mode.records() {
         nodes.push(build_store_node(monitor_id, cfg, mode, events_root));
     }
@@ -567,37 +654,106 @@ fn pipeline_doc(monitor_id: u32, capture: Value) -> Value {
     })
 }
 
+/// A monitor's zones in the form each plugin that uses them takes.
+struct MonitorZones {
+    /// `decode_detect`'s `zones`.
+    detect: Vec<Value>,
+    /// The `zones` plugin's rows.
+    rows: Vec<Value>,
+    privacy: PrivacyMask,
+}
+
 /// Recursively inject ZM zone config into the graph: detection zones into any
-/// `zones`-kind node's `cfg.zones`, and `Privacy` regions into any
-/// `privacy_mask`-kind node's `cfg.regions`, with the `units` they are in. Both
-/// stay ZM-authoritative.
-fn inject_zone_config(node: &mut Value, zone_json: &[Value], privacy: &PrivacyMask) {
-    let kind = node.get("kind").and_then(Value::as_str);
-    if kind == Some("zones") && !zone_json.is_empty() {
-        set_cfg_array(node, "zones", zone_json);
-    } else if kind == Some("privacy_mask") && !privacy.regions.is_empty() {
-        set_cfg_array(node, "regions", &privacy.regions);
-        // The regions are ours, so their units are too: a stored `units` that
-        // disagrees would put the mask in the wrong place.
-        if let Some(cfg) = node.get_mut("cfg").and_then(Value::as_object_mut) {
-            cfg.insert("units".to_string(), json!(privacy.units()));
+/// `zones` node and any `decode_detect` node without zones of its own, and
+/// `Privacy` regions into any `privacy_mask` node, with the `units` they are in.
+fn inject_zone_config(node: &mut Value, given: &MonitorZones) {
+    match node.get("kind").and_then(Value::as_str) {
+        Some("zones") if !given.rows.is_empty() => {
+            // The plugin looks for a `zones` array inside this value.
+            set_cfg(node, "zones", json!({ "zones": given.rows }));
         }
+        Some("decode_detect") if !given.detect.is_empty() && cfg_value(node, "zones").is_none() => {
+            set_cfg(node, "zones", json!(given.detect));
+        }
+        Some("privacy_mask") if !given.privacy.regions.is_empty() => {
+            set_cfg(node, "regions", json!(given.privacy.regions));
+            // The regions are ours, so their units are too: a stored `units`
+            // that disagrees would put the mask in the wrong place.
+            set_cfg(node, "units", json!(given.privacy.units()));
+        }
+        _ => {}
     }
     if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
         for child in children.iter_mut() {
-            inject_zone_config(child, zone_json, privacy);
+            inject_zone_config(child, given);
         }
     }
 }
 
-/// Set `node.cfg[key] = values`, creating `cfg` if absent.
-fn set_cfg_array(node: &mut Value, key: &str, values: &[Value]) {
-    if let Some(obj) = node.as_object_mut() {
-        let cfg = obj.entry("cfg").or_insert_with(|| json!({}));
-        if let Some(cfg_obj) = cfg.as_object_mut() {
-            cfg_obj.insert(key.to_string(), Value::Array(values.to_vec()));
-        }
+fn has_kind(node: &Value, kind: &str) -> bool {
+    node.get("kind").and_then(Value::as_str) == Some(kind)
+        || node
+            .get("children")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.iter().any(|n| has_kind(n, kind)))
+}
+
+/// A node's config is under `cfg`, or `config` in a graph written that way.
+fn cfg_name(node: &Value) -> &'static str {
+    if node.get("cfg").is_none() && node.get("config").is_some() {
+        "config"
+    } else {
+        "cfg"
     }
+}
+
+fn cfg_value<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+    node.get(cfg_name(node))?.get(key)
+}
+
+/// Set one key of a node's config, creating the config if absent.
+fn set_cfg(node: &mut Value, key: &str, value: Value) {
+    let name = cfg_name(node);
+    if let Some(cfg) = node
+        .as_object_mut()
+        .and_then(|obj| obj.entry(name).or_insert_with(|| json!({})).as_object_mut())
+    {
+        cfg.insert(key.to_string(), value);
+    }
+}
+
+/// Detection zones as the `zones` plugin reads them: ZoneMinder's rows, in
+/// pixels. A percent zone on a monitor with no size can't be, and is left out.
+fn zones_plugin_rows(zones: &[ZoneSpec]) -> Vec<Value> {
+    zones
+        .iter()
+        .filter(|z| z.zm_type != "Privacy" && !parse_coords(&z.coords).is_empty())
+        .filter(|z| {
+            if z.percent {
+                tracing::warn!(
+                    "zone {:?} is in percent and the monitor has no frame size, so motion \
+                     detection ignores it. Set the monitor's width and height",
+                    z.name
+                );
+            }
+            !z.percent
+        })
+        .map(|z| {
+            let mut row = z.limits.clone();
+            row.insert("Name".into(), json!(z.name));
+            row.insert("Type".into(), json!(z.zm_type));
+            row.insert("Coords".into(), json!(z.coords));
+            for (key, limit) in [
+                ("MinPixelThreshold", z.min_pixel_threshold),
+                ("MaxPixelThreshold", z.max_pixel_threshold),
+            ] {
+                if let Some(v) = limit {
+                    row.insert(key.into(), json!(v));
+                }
+            }
+            Value::Object(row)
+        })
+        .collect()
 }
 
 /// Inject shared-inference routing into a generated/composed pipeline document:
@@ -635,7 +791,7 @@ pub fn inject_shared_inference(doc: &mut Value, endpoint: &str, gpu_id: u32) {
     }
 }
 
-/// Turn detection [`ZoneSpec`]s into `zones`-plugin JSON, excluding `Privacy`
+/// Turn detection [`ZoneSpec`]s into `decode_detect`'s zone JSON, excluding `Privacy`
 /// zones (those drive `privacy_mask`, see [`privacy_regions`]) and dropping zones
 /// whose polygon fails to parse.
 fn translate_zones(zones: &[ZoneSpec]) -> Vec<Value> {
@@ -651,9 +807,16 @@ fn translate_zones(zones: &[ZoneSpec]) -> Vec<Value> {
                 "name": z.name,
                 "type": z.zm_type,
                 "points": points.into_iter().map(point_json).collect::<Vec<_>>(),
-                "min_pixel_threshold": z.min_pixel_threshold,
-                "max_pixel_threshold": z.max_pixel_threshold,
             });
+            // Left out when unset: the plugin's schema refuses a null.
+            for (key, limit) in [
+                ("min_pixel_threshold", z.min_pixel_threshold),
+                ("max_pixel_threshold", z.max_pixel_threshold),
+            ] {
+                if let Some(v) = limit {
+                    zone[key] = json!(v);
+                }
+            }
             if z.percent {
                 zone["units"] = json!("percent");
             }
@@ -769,6 +932,7 @@ fn build_privacy_transcode_pipeline(
     mode: StoreMode,
     events_root: &Path,
     privacy: PrivacyMask,
+    analysis: Analysis,
 ) -> Value {
     // Detector on the masked decoded frames (separate detect_onnx, since decode is
     // already done by decode_ffmpeg rather than the fused decode_detect).
@@ -784,10 +948,12 @@ fn build_privacy_transcode_pipeline(
         "queue_depth": 2,
     });
     // Re-encode the masked frames, then record the encoded stream. The encode
-    // exists only to feed the recorder, so when `StoreMode::None` (ZM
-    // Monitor/None) records nothing we drop the encode→store branch and keep
-    // just the masked detector.
-    let mut masked_children = vec![detect];
+    // exists only to feed the recorder, so when `StoreMode::None` records
+    // nothing we drop the encode→store branch and keep just the masked detector.
+    let mut masked_children = Vec::new();
+    if analysis != Analysis::Off {
+        masked_children.push(detect);
+    }
     if mode.records() {
         masked_children.push(json!({
             "id": "encode",
@@ -904,7 +1070,7 @@ mod tests {
             &test_cfg(),
             StoreMode::Continuous,
             Path::new("/tmp/events"),
-            false,
+            Analysis::Detect,
         );
         let mut doc = doc_owned;
         inject_shared_inference(&mut doc, "/run/zm/zm_infer_gpu0.sock", 0);
@@ -1039,6 +1205,9 @@ mod tests {
             json!([[0, 0], [33.33, 0], [33.33, 44.44]])
         );
         assert_eq!(zones[1]["units"], "percent");
+        // The worker's schema takes a number or nothing, and refuses the
+        // whole pipeline over a null.
+        assert!(!json!(zones).to_string().contains("null"), "{zones:?}");
 
         let unsized_zones = detect_zones(&zone_specs_from_models(&models, 0, 0));
         assert_eq!(unsized_zones[0]["units"], "percent");
@@ -1093,6 +1262,7 @@ mod tests {
             max_pixel_threshold: None,
             percent: false,
             percent_coords: None,
+            ..Default::default()
         }];
         let p = generate_pipeline(
             7,
@@ -1103,7 +1273,7 @@ mod tests {
             &cfg,
             StoreMode::Event,
             Path::new("/var/lib/zm/events"),
-            false,
+            Analysis::Detect,
         );
 
         assert_eq!(p["name"], "monitor_7");
@@ -1145,26 +1315,19 @@ mod tests {
     }
 
     #[test]
-    fn store_mode_maps_from_function_and_emits_right_keys() {
-        assert_eq!(
-            StoreMode::from_function(&Function::Record),
-            StoreMode::Continuous
-        );
-        assert_eq!(StoreMode::from_function(&Function::Mocord), StoreMode::Both);
-        assert_eq!(
-            StoreMode::from_function(&Function::Modect),
-            StoreMode::Event
-        );
-        assert_eq!(
-            StoreMode::from_function(&Function::Nodect),
-            StoreMode::Event
-        );
-        // View-only functions record nothing.
-        assert_eq!(
-            StoreMode::from_function(&Function::Monitor),
-            StoreMode::None
-        );
-        assert_eq!(StoreMode::from_function(&Function::None), StoreMode::None);
+    fn store_mode_follows_recording_and_emits_right_keys() {
+        use {Analysing as A, Recording as R};
+        for (recording, analysing, want) in [
+            (R::None, A::None, StoreMode::None),
+            (R::None, A::Always, StoreMode::None),
+            (R::OnMotion, A::Always, StoreMode::Event),
+            // Alarms from outside still record.
+            (R::OnMotion, A::None, StoreMode::Event),
+            (R::Always, A::None, StoreMode::Continuous),
+            (R::Always, A::Always, StoreMode::Both),
+        ] {
+            assert_eq!(StoreMode::from_monitor(&recording, &analysing), want);
+        }
 
         let cfg = test_cfg();
         // store is a sibling of detect under capture: plugins[0].children[1].
@@ -1178,7 +1341,7 @@ mod tests {
             &cfg,
             StoreMode::Continuous,
             Path::new("/e"),
-            false,
+            Analysis::Detect,
         );
         let store = &cont["plugins"][0]["children"][1]["cfg"];
         assert_eq!(cont["plugins"][0]["children"][1]["kind"], "store");
@@ -1197,12 +1360,46 @@ mod tests {
             &cfg,
             StoreMode::Both,
             Path::new("/e"),
-            false,
+            Analysis::Detect,
         );
         let store = &both["plugins"][0]["children"][1]["cfg"];
         assert_eq!(store["mode"], "both");
         assert_eq!(store["max_secs"], 300);
         assert_eq!(store["post_roll_sec"], 10);
+    }
+
+    /// `Analysing` = `None` decodes nothing: a camera that only records needs
+    /// neither the GPU nor the model.
+    #[test]
+    fn a_monitor_that_analyses_nothing_gets_no_detector() {
+        assert_eq!(
+            Analysis::from_monitor(&Analysing::None, true),
+            Analysis::Off
+        );
+        let kinds = |zones: &[ZoneSpec]| {
+            let p = generate_pipeline(
+                1,
+                "rtsp://c",
+                "",
+                "",
+                zones,
+                &test_cfg(),
+                StoreMode::Continuous,
+                Path::new("/e"),
+                Analysis::Off,
+            );
+            p.to_string()
+        };
+        let plain = kinds(&[]);
+        assert!(plain.contains("\"store\""));
+        assert!(!plain.contains("detect"), "{plain}");
+        let masked = kinds(&[ZoneSpec {
+            coords: "0,0 9,0 9,9".into(),
+            zm_type: "Privacy".into(),
+            ..Default::default()
+        }]);
+        assert!(masked.contains("privacy_mask") && masked.contains("\"store\""));
+        assert!(!masked.contains("detect_onnx"), "{masked}");
     }
 
     #[test]
@@ -1217,7 +1414,7 @@ mod tests {
             &cfg,
             StoreMode::None,
             Path::new("/e"),
-            false,
+            Analysis::Detect,
         );
         let children = p["plugins"][0]["children"].as_array().unwrap();
         let kinds: Vec<&str> = children
@@ -1256,9 +1453,13 @@ mod tests {
             max_pixel_threshold: None,
             percent: false,
             percent_coords: None,
+            ..Default::default()
         }];
         let known = super::super::graph::zmnext_plugin_kinds();
-        for (zones, cfg, synopsis) in [(&[][..], &mqtt, true), (&privacy[..], &mqtt, false)] {
+        for (zones, cfg, analysis) in [
+            (&[][..], &mqtt, Analysis::Synopsis),
+            (&privacy[..], &mqtt, Analysis::Detect),
+        ] {
             for mode in [StoreMode::Continuous, StoreMode::Event, StoreMode::None] {
                 let doc = generate_pipeline(
                     1,
@@ -1269,7 +1470,7 @@ mod tests {
                     cfg,
                     mode,
                     Path::new("/e"),
-                    synopsis,
+                    analysis,
                 );
                 let mut kinds = Vec::new();
                 collect(&doc, &mut kinds);
@@ -1298,7 +1499,7 @@ mod tests {
             &cfg,
             StoreMode::Continuous,
             Path::new("/events"),
-            false,
+            Analysis::Detect,
         );
         let capture = &p["plugins"][0];
         let children = capture["children"].as_array().unwrap();
@@ -1326,7 +1527,7 @@ mod tests {
             &cfg,
             StoreMode::Event,
             Path::new("/e"),
-            false,
+            Analysis::Detect,
         );
         let plain_children = plain["plugins"][0]["children"].as_array().unwrap();
         assert_eq!(plain_children.len(), 2);
@@ -1343,7 +1544,7 @@ mod tests {
             &cfg,
             StoreMode::Event,
             Path::new("/e"),
-            true,
+            Analysis::Synopsis,
         );
         let detect = &syn["plugins"][0]["children"][0];
         assert_eq!(detect["cfg"]["mask_format"], "polygon");
@@ -1429,7 +1630,7 @@ mod tests {
             &test_cfg(),
             StoreMode::Event,
             Path::new("/e"),
-            true,
+            Analysis::Synopsis,
         );
         fill_monitor_frame(&mut doc, 1920, 1080, Path::new("/e/plates/3"));
         fn check(node: &Value, seen: &mut Vec<String>) {
@@ -1461,7 +1662,7 @@ mod tests {
 
     #[test]
     fn a_seeded_synopsis_graph_passes_graph_validation() {
-        let g = default_processing_graph(&test_cfg(), true);
+        let g = default_processing_graph(&test_cfg(), Analysis::Synopsis);
         assert!(
             crate::service::zmnext::graph::validate_graph(&g).is_ok(),
             "{:?}",
@@ -1585,6 +1786,7 @@ mod tests {
                 max_pixel_threshold: None,
                 percent: false,
                 percent_coords: None,
+                ..Default::default()
             },
             ZoneSpec {
                 name: "Road".to_string(),
@@ -1594,6 +1796,7 @@ mod tests {
                 max_pixel_threshold: None,
                 percent: false,
                 percent_coords: None,
+                ..Default::default()
             },
         ];
         let p = compose_pipeline(
@@ -1611,17 +1814,90 @@ mod tests {
 
         let zones_node = &p["plugins"][0]["children"][0];
         assert_eq!(zones_node["kind"], "zones");
-        let injected = zones_node["cfg"]["zones"].as_array().unwrap();
+        // The plugin looks for a `zones` array inside the value, and reads
+        // ZoneMinder's column names; a bare array of points loads nothing.
+        let injected = zones_node["cfg"]["zones"]["zones"].as_array().unwrap();
         assert_eq!(injected.len(), 2);
-        assert_eq!(injected[0]["name"], "Yard");
-        assert_eq!(injected[0]["type"], "Active");
-        assert_eq!(injected[1]["type"], "Preclusive");
+        assert_eq!(injected[0]["Name"], "Yard");
+        assert_eq!(injected[0]["Type"], "Active");
+        assert_eq!(injected[0]["Coords"], "0,0 100,0 100,100 0,100");
+        assert_eq!(injected[0]["MinPixelThreshold"], 25);
+        assert_eq!(injected[1]["Type"], "Preclusive");
+    }
+
+    /// The `zones` plugin works in pixels. ZoneMinder keeps a percent zone's
+    /// limits as a share of the zone's area (`Zone::Build`), so they are
+    /// converted with it.
+    #[test]
+    fn zones_node_gets_limits_in_pixels() {
+        let mut percent = zone_model(Units::Percent, ZoneType::Active, "0,0 50,0 50,50 0,50");
+        percent.id = 7;
+        percent.min_alarm_pixels = Some(rust_decimal::Decimal::new(25, 1)); // 2.5 %
+        percent.max_blob_pixels = Some(rust_decimal::Decimal::from(50));
+        percent.filter_x = Some(5);
+        let mut pixels = zone_model(Units::Pixels, ZoneType::Inactive, "0,0 10,0 10,10");
+        pixels.min_alarm_pixels = Some(rust_decimal::Decimal::from(300));
+        let rows = zones_plugin_rows(&zone_specs_from_models(&[percent, pixels], 200, 100));
+        // Half of 200 x half of 100 is 5000 pixels.
+        assert_eq!(rows[0]["Id"], 7);
+        assert_eq!(rows[0]["Coords"], "0,0 100,0 100,50 0,50");
+        assert_eq!(rows[0]["CheckMethod"], "Blobs");
+        assert_eq!(rows[0]["MinAlarmPixels"], 125);
+        assert_eq!(rows[0]["MaxBlobPixels"], 2500);
+        assert_eq!(rows[0]["FilterX"], 5);
+        assert!(rows[0].get("FilterY").is_none(), "unset: plugin default");
+        assert_eq!(rows[1]["Type"], "Inactive");
+        assert_eq!(rows[1]["MinAlarmPixels"], 300);
+
+        // No frame size: percent can't become pixels, so that zone is left out.
+        let one = zone_model(Units::Percent, ZoneType::Active, "0,0 50,0 50,50");
+        assert!(zones_plugin_rows(&zone_specs_from_models(&[one], 0, 0)).is_empty());
+    }
+
+    /// Enabling zm-next used to store a graph with no zones, which then hid
+    /// the monitor's zones for good.
+    #[test]
+    fn compose_gives_decode_detect_the_monitors_zones() {
+        let graph = json!({ "plugins": [
+            { "id": "a", "kind": "decode_detect", "cfg": { "conf_threshold": 0.5 } },
+            { "id": "b", "kind": "decode_detect",
+              "cfg": { "zones": [ { "name": "mine", "points": [[0, 0], [1, 0], [1, 1]] } ] } }
+        ] });
+        let zones = zone_specs_from_models(
+            &[
+                zone_model(Units::Percent, ZoneType::Active, "0,0 50,0 50,50"),
+                zone_model(Units::Percent, ZoneType::Inactive, "0,0 9,0 9,9"),
+            ],
+            1920,
+            1080,
+        );
+        let p = compose_pipeline(
+            1,
+            "rtsp://c",
+            "",
+            "",
+            &graph,
+            &zones,
+            &test_cfg(),
+            StoreMode::Event,
+            Path::new("/e"),
+        )
+        .expect("compose");
+        let nodes = p["plugins"][0]["children"].as_array().unwrap();
+        let given = nodes[0]["cfg"]["zones"].as_array().unwrap();
+        assert_eq!(given.len(), 2);
+        assert_eq!(given[0]["units"], "percent");
+        assert_eq!(given[0]["points"], json!([[0, 0], [50, 0], [50, 50]]));
+        // ZoneMinder's Inactive zones silence what is inside them.
+        assert_eq!(given[1]["type"], "Inactive");
+        // Zones written into the graph by hand stay as written.
+        assert_eq!(nodes[1]["cfg"]["zones"][0]["name"], "mine");
     }
 
     #[test]
     fn default_processing_graph_is_a_valid_capture_free_seed() {
         let cfg = test_cfg();
-        let g = default_processing_graph(&cfg, false);
+        let g = default_processing_graph(&cfg, Analysis::Detect);
         let kinds: Vec<&str> = g["plugins"]
             .as_array()
             .unwrap()
@@ -1648,6 +1924,7 @@ mod tests {
                 max_pixel_threshold: None,
                 percent: false,
                 percent_coords: None,
+                ..Default::default()
             },
             ZoneSpec {
                 name: "Neighbour".to_string(),
@@ -1657,6 +1934,7 @@ mod tests {
                 max_pixel_threshold: None,
                 percent: false,
                 percent_coords: None,
+                ..Default::default()
             },
         ];
         let p = generate_pipeline(
@@ -1668,7 +1946,7 @@ mod tests {
             &cfg,
             StoreMode::Continuous,
             Path::new("/e"),
-            false,
+            Analysis::Detect,
         );
         // capture -> decode_ffmpeg -> privacy_mask -> { detect_onnx, encode -> store }
         let capture = &p["plugins"][0];
@@ -1711,6 +1989,7 @@ mod tests {
             max_pixel_threshold: None,
             percent: false,
             percent_coords: None,
+            ..Default::default()
         }];
         let p = compose_pipeline(
             1,

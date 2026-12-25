@@ -1563,7 +1563,7 @@ pub async fn stream_monitor_events(
     // Subscribe before reading the snapshot so no change falls between them,
     // and make sure something is reading the monitor's socket.
     let rx = router.subscribe_worker_status();
-    router.ensure_warm(monitor_id).await;
+    router.ensure_connected(monitor_id).await;
     let snapshot = router.worker_status(monitor_id).unwrap_or_default();
 
     let first = futures_util::stream::once(async move {
@@ -1709,7 +1709,7 @@ pub async fn stream_monitor_detections(
     })?;
     let rx = state.detection_hub.subscribe();
     // The boxes come off the monitor's socket: make sure something reads it.
-    router.ensure_warm(monitor_id).await;
+    router.ensure_connected(monitor_id).await;
 
     let mut recheck = tokio::time::interval(crate::streaming::live::whep::RECHECK);
     recheck.reset();

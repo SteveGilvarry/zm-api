@@ -565,6 +565,32 @@ pub struct LiveServices {
     pub snapshot_service: Option<Arc<SnapshotService>>,
 }
 
+/// How soon a monitor switched to or from zm-next has its events read or left.
+const KEEP_EVENTS_EVERY: Duration = Duration::from_secs(5);
+
+/// Read the events of every monitor switched to zm-next, for as long as
+/// `router` lives, so recordings get their event rows with nobody watching.
+fn keep_zmnext_events(router: &Arc<SourceRouter>, db: Arc<DatabaseConnection>) {
+    let router = Arc::downgrade(router);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(KEEP_EVENTS_EVERY);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let ids = crate::repo::zmnext_monitor::enabled_ids(db.as_ref()).await;
+            let Some(router) = router.upgrade() else {
+                break;
+            };
+            match ids {
+                Ok(ids) => router.keep_events_for(&ids).await,
+                // Leave the readers as they are: losing the database for a
+                // moment must not lose a worker's events too.
+                Err(e) => tracing::warn!("Can't list the zm-next monitors: {e}"),
+            }
+        }
+    });
+}
+
 /// Build the live view services from `config.streaming`, as
 /// [`AppState::new`] does. Each is `None` when its part of streaming is
 /// disabled. Spawns their background tasks, so call it inside a runtime.
@@ -614,6 +640,9 @@ pub fn live_services(
         }
 
         let router = Arc::new(router);
+        if config.zmnext.enabled {
+            keep_zmnext_events(&router, db.clone());
+        }
 
         // Keep configured monitors' readers hot so the first viewer skips
         // cold spin-up (pre-populated keyframe cache → instant codec + a
@@ -636,6 +665,12 @@ pub fn live_services(
         (Some(router), Some(coordinator))
     } else {
         tracing::info!("Live streaming disabled in configuration");
+        if config.zmnext.enabled {
+            tracing::warn!(
+                "zm-next is enabled but streaming is not: zm-next monitors will record \
+                 clips with no events. Set streaming.enabled = true"
+            );
+        }
         (None, None)
     };
 

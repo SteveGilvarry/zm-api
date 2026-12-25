@@ -12691,7 +12691,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Monitor switched to zm-next; default graph materialized",
+            "description": "Monitor switched to zm-next, with the graph it runs. `stored` is false when that is the default made from its settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -31716,6 +31716,10 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "stored": {
+            "type": "boolean",
+            "description": "`false`: nothing is stored for this monitor, and `graph` is what zm-api\nmakes from its settings. Its zones are added when the worker starts."
           },
           "updated_at": {
             "type": "string"

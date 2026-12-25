@@ -258,8 +258,14 @@ impl DaemonManager {
     }
 
     /// Start a daemon process.
+    ///
+    /// One map key per process, `"<command> <args>"`, whatever form the caller
+    /// used: the legacy socket sends daemon "zmc" + args ["-m","1"], which must
+    /// address the entry start_all_daemons created as "zmc -m 1", not spawn a
+    /// second zmc under "zmc" (#84).
     pub async fn start_daemon(&self, id: &str, args: &[String]) -> AppResult<DaemonResponse> {
-        self.start_daemon_with_stdin(id, args, None).await
+        self.start_daemon_with_stdin(&canonical_daemon_id(id, args), &[], None)
+            .await
     }
 
     /// Like [`start_daemon`], but delivers `stdin_payload` to the child over
@@ -269,6 +275,10 @@ impl DaemonManager {
     /// existing process entry's stored payload is reused, so a crash-restart
     /// re-pipes the same config (mirroring how a pipeline file persisted across
     /// restarts).
+    ///
+    /// `id` is the process map key as it stands. `args` go to the process but
+    /// not into the key, so a zm-next worker is found by its monitor id alone
+    /// whatever socket it was given.
     pub async fn start_daemon_with_stdin(
         &self,
         id: &str,
@@ -283,14 +293,6 @@ impl DaemonManager {
                 id
             )));
         }
-
-        // One map key per process, `"<command> <args>"`, whatever form the
-        // caller used: the legacy socket sends daemon "zmc" + args ["-m","1"],
-        // which must address the entry start_all_daemons created as
-        // "zmc -m 1", not spawn a second zmc under "zmc" (#84).
-        let canonical = canonical_daemon_id(id, args);
-        let id = canonical.as_str();
-        let args: &[String] = &[];
 
         // Check if already running, and capture any stored stdin payload so a
         // restart (which passes None) re-delivers the same config.
@@ -656,7 +658,7 @@ impl DaemonManager {
             }
         }
 
-        self.start_daemon(id, &args).await
+        self.start_daemon_with_stdin(id, &args, None).await
     }
 
     /// Wait for a daemon to exit after `stop_daemon` sent SIGTERM, escalating
@@ -713,9 +715,9 @@ impl DaemonManager {
         // pipeline JSON from the current DB rows and restart the worker so it
         // re-reads it (in-memory, over stdin). SIGHUP would be a no-op for it.
         if let Some(monitor_id) = zmnext_monitor_id_from_id(id) {
-            let Some(rt) = self.zmnext.clone() else {
+            if self.zmnext.is_none() {
                 return Ok(DaemonResponse::error("zm-next is not configured"));
-            };
+            }
             let monitor = match &self.db {
                 Some(db) => {
                     monitors::Entity::find_by_id(monitor_id)
@@ -732,18 +734,7 @@ impl DaemonManager {
             // Regenerate the in-memory payload and stash it on the process entry
             // so the restart (which passes no payload) re-delivers the fresh
             // config over stdin. If no entry exists yet, start the worker fresh.
-            let payload =
-                std::sync::Arc::new(self.build_zmnext_pipeline_payload(&monitor, &rt).await?);
-            let had_entry = {
-                let mut processes = self.processes.write().await;
-                match processes.get_mut(id) {
-                    Some(p) => {
-                        p.stdin_payload = Some(payload);
-                        true
-                    }
-                    None => false,
-                }
-            };
+            let had_entry = self.refresh_zmnext_payload(monitor_id).await?;
             info!("Regenerated zm-next pipeline for monitor {monitor_id}, restarting worker");
             if had_entry {
                 return self.restart_daemon(id, &[]).await;
@@ -1807,6 +1798,8 @@ impl DaemonManager {
         stopped += self.stop_daemons_for_absent_monitors(&live).await;
         self.forget_idle_daemons_of_absent_monitors(&live).await;
 
+        self.retry_infer_daemon().await;
+
         if started > 0 || stopped > 0 {
             info!(
                 "Reconciliation complete: started {} monitors, stopped {} monitors",
@@ -2002,7 +1995,7 @@ impl DaemonManager {
         // Restart pending daemons
         for (id, args) in to_restart {
             info!("Restarting daemon {} after backoff", id);
-            if let Err(e) = self.start_daemon(&id, &args).await {
+            if let Err(e) = self.start_daemon_with_stdin(&id, &args, None).await {
                 error!("Failed to restart {}: {}", id, e);
             }
         }
@@ -2064,10 +2057,6 @@ impl DaemonManager {
         }
     }
 
-    /// Generate the monitor's pipeline JSON and (re)start its `zm-core` worker.
-    /// The worker is keyed by the stable id `zm-core --monitor-id N`; the
-    /// generated `--pipeline`/`--socket` paths ride as extra args so stop and
-    /// restart can re-derive the id without recomputing them.
     /// Ensure the per-GPU `zm-infer` daemon is running (idempotent). Called before
     /// spawning any zm-next worker so the worker can reach it on its first detected
     /// frame. No-op unless `[zmnext.share_inference].enabled`. The daemon owns the
@@ -2099,10 +2088,8 @@ impl DaemonManager {
         //
         // Don't swallow the result: start_daemon_with_stdin returns Ok(error
         // response) (not Err) for executable-not-found / invalid-spec and creates
-        // no ManagedProcess entry, so check_daemons can never restart it. If the
-        // daemon truly isn't running, propagate Err so start_zmnext_worker aborts
-        // (the worker stays down and reconcile retries) rather than silently running
-        // the worker with detection broken fleet-wide.
+        // no ManagedProcess entry, so check_daemons can never restart it. Say so
+        // when the daemon truly isn't running; reconcile tries again.
         let resp = self.start_daemon_with_stdin(&id, &extra, None).await?;
         if !resp.success {
             // Re-check: a concurrent start_zmnext_worker may have legitimately
@@ -2128,13 +2115,49 @@ impl DaemonManager {
         Ok(())
     }
 
+    /// Start the shared-inference daemon if workers are running without it. One
+    /// that is waiting out its restart backoff, or that supervision gave up on,
+    /// is left alone. Returns whether it is running afterwards.
+    async fn retry_infer_daemon(&self) -> bool {
+        let Some(rt) = self.zmnext.clone() else {
+            return false;
+        };
+        if !rt.config.share_inference.enabled {
+            return false;
+        }
+        let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
+        {
+            let processes = self.processes.read().await;
+            let wanted = processes
+                .iter()
+                .any(|(id, p)| zmnext_monitor_id_from_id(id).is_some() && p.is_running());
+            let ours_to_start = processes.get(&id).is_none_or(|p| {
+                p.gave_up.is_none()
+                    && matches!(p.state, ProcessState::Stopped | ProcessState::Failed)
+            });
+            if !wanted || !ours_to_start {
+                return processes.get(&id).is_some_and(|p| p.is_running());
+            }
+        }
+        // It logs its own failure.
+        self.ensure_infer_daemon(&rt).await.is_ok()
+    }
+
+    /// Generate the monitor's pipeline JSON and (re)start its `zm-core` worker.
+    /// The worker is keyed by the stable id `zm-core --monitor-id N`; the
+    /// generated `--pipeline`/`--socket` paths ride as extra args so stop and
+    /// restart can re-derive the id without recomputing them.
     async fn start_zmnext_worker(&self, monitor: &monitors::Model) -> AppResult<DaemonResponse> {
         let Some(rt) = self.zmnext.clone() else {
             return Ok(DaemonResponse::error("zm-next is not configured"));
         };
-        // Shared inference: make sure the per-GPU daemon is up before the worker,
-        // which connects to it on its first detected frame.
-        self.ensure_infer_daemon(&rt).await?;
+        // Shared inference: have the per-GPU daemon up before the worker, which
+        // connects to it on its first detected frame. Without it the worker
+        // still captures and records, says it is degraded, and keeps trying to
+        // connect; reconcile keeps trying to start the daemon.
+        if let Err(e) = self.ensure_infer_daemon(&rt).await {
+            error!("monitor {}: starting without detections: {e}", monitor.id);
+        }
         let monitor_id = monitor.id;
 
         let payload = std::sync::Arc::new(self.build_zmnext_pipeline_payload(monitor, &rt).await?);
@@ -2164,6 +2187,35 @@ impl DaemonManager {
         }
         self.start_daemon_with_stdin(&id, &extra, Some(payload))
             .await
+    }
+
+    /// Whether the monitor has a zm-next worker running now.
+    pub async fn zmnext_worker_running(&self, monitor_id: u32) -> bool {
+        let processes = self.processes.read().await;
+        processes
+            .get(&zmnext_daemon_id(monitor_id))
+            .is_some_and(|p| p.is_running())
+    }
+
+    /// Rebuild the pipeline the monitor's worker is given when the supervisor
+    /// restarts it. `false` when it has no process entry, or doesn't exist.
+    pub async fn refresh_zmnext_payload(&self, monitor_id: u32) -> AppResult<bool> {
+        let (Some(rt), Some(db)) = (self.zmnext.clone(), self.db.clone()) else {
+            return Ok(false);
+        };
+        let Some(monitor) = monitors::Entity::find_by_id(monitor_id)
+            .one(db.as_ref())
+            .await?
+        else {
+            return Ok(false);
+        };
+        let payload = Arc::new(self.build_zmnext_pipeline_payload(&monitor, &rt).await?);
+        let mut processes = self.processes.write().await;
+        let Some(process) = processes.get_mut(&zmnext_daemon_id(monitor_id)) else {
+            return Ok(false);
+        };
+        process.stdin_payload = Some(payload);
+        Ok(true)
     }
 
     /// (Re)generate the monitor's pipeline JSON from its current Monitors/Zones
@@ -2243,7 +2295,7 @@ impl DaemonManager {
             u32::from(monitor.height),
         );
         let events_root = self.zmnext_events_root(monitor).await;
-        let mode = pipeline::StoreMode::from_function(&monitor.function);
+        let mode = pipeline::StoreMode::from_monitor(&monitor.recording, &monitor.analysing);
 
         // Strip any credentials embedded in Path; prefer the dedicated User/Pass
         // columns when set, else fall back to the userinfo parsed from Path.
@@ -2262,7 +2314,10 @@ impl DaemonManager {
             .or_else(|| embedded.as_ref().map(|(_, p)| p.clone()))
             .unwrap_or_default();
 
-        let synopsis = rt.synopsis_monitors.contains(&monitor_id);
+        let analysis = pipeline::Analysis::from_monitor(
+            &monitor.analysing,
+            rt.synopsis_monitors.contains(&monitor_id),
+        );
         // The default generator (used when the monitor has no stored processing
         // graph, or a stored graph that fails to parse/validate).
         let default = || {
@@ -2275,7 +2330,7 @@ impl DaemonManager {
                 &rt.config.pipeline,
                 mode,
                 &events_root,
-                synopsis,
+                analysis,
             )
         };
 
@@ -4424,6 +4479,58 @@ mod tests {
             }
             assert_eq!(processes["other-daemon"].state, ProcessState::Restarting);
         }
+    }
+
+    /// A `zm-infer` that couldn't start when the workers did is started once it
+    /// can be, and only while a worker wants it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_shared_inference_daemon_is_started_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let config = DaemonConfig {
+            bin_path: bin.path().to_path_buf(),
+            ..DaemonConfig::default()
+        };
+        let mut manager = DaemonManager::new(config, None);
+        let mut zmnext = crate::configure::zmnext::ZmNextConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        zmnext.share_inference.enabled = true;
+        manager.set_zmnext(zmnext, "/run/zm".into(), Default::default());
+
+        let exe = bin.path().join("zm-infer");
+        let install = || {
+            std::fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        install();
+        assert!(!manager.retry_infer_daemon().await, "no worker wants it");
+        std::fs::remove_file(&exe).unwrap();
+
+        let worker = "zm-core --monitor-id 9";
+        let mut p = ManagedProcess::new(worker, "w", "zm-core", vec![], true, Some(9));
+        p.set_state(ProcessState::Running);
+        manager.register_daemon(p).await;
+        assert!(!manager.retry_infer_daemon().await, "not installed yet");
+        install();
+        assert!(manager.retry_infer_daemon().await);
+        let id = zminfer_daemon_id(0);
+        assert_eq!(manager.daemon_state(&id).await, Some(ProcessState::Running));
+
+        manager.stop_daemon(&id).await.unwrap();
+        manager.wait_for_stop(&id).await;
+        let mut processes = manager.processes.write().await;
+        processes
+            .get_mut(&id)
+            .unwrap()
+            .set_state(ProcessState::Restarting);
+        drop(processes);
+        assert!(
+            !manager.retry_infer_daemon().await,
+            "its restart backoff stands"
+        );
     }
 
     /// Regression for #77: an entry that has been sent SIGTERM but whose exit

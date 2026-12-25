@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
-use crate::service::zmnext::graph;
+use crate::service::zmnext::{graph, pipeline};
 
 /// Fetch a monitor's stored processing graph, after verifying the caller can
 /// access the monitor. 404 if the monitor is unknown/forbidden or has no graph.
@@ -110,10 +110,10 @@ pub async fn delete(state: &AppState, monitor_id: u32, scope: &MonitorScope) -> 
     Ok(())
 }
 
-/// "Make this monitor zm-next": switch it on in `zmnext_monitor` and, if it has
-/// no stored graph yet, materialize the default processing graph so it behaves
-/// like the legacy default until edited. Best-effort restarts the worker.
-/// Reversible via [`disable_zmnext`].
+/// "Make this monitor zm-next": switch it on in `zmnext_monitor` and restart it
+/// on a worker. A monitor with no stored graph runs the pipeline made from its
+/// row and zones. That one is returned but not stored: a stored copy would go
+/// stale as the monitor's settings change. Reversible via [`disable_zmnext`].
 pub async fn enable_zmnext(
     state: &AppState,
     monitor_id: u32,
@@ -142,24 +142,68 @@ pub async fn enable_zmnext(
     repo::zmnext_monitor::set_enabled(state.db(), monitor_id, true, crate::util::time::utc_now())
         .await?;
 
-    // Seed a default graph only if one doesn't already exist (re-enabling keeps
-    // any previously configured graph).
-    let row = match repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await? {
-        Some(existing) => existing,
+    let response = match repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await? {
+        Some(existing) => MonitorPipelineResponse::from(existing),
         None => {
+            let monitor = repo::monitors::find_by_id(state.db(), monitor_id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFoundError(Resource {
+                        details: vec![("id".into(), monitor_id.to_string())],
+                        resource_type: ResourceType::Monitor,
+                    })
+                })?;
             let synopsis = state.config.synopsis.enabled
                 && state.config.synopsis.enabled_monitors.contains(&monitor_id);
-            let graph = crate::service::zmnext::pipeline::default_processing_graph(
-                &state.config.zmnext.pipeline,
-                synopsis,
-            );
-            let body = serde_json::to_string(&graph)?;
-            let now = crate::util::time::utc_now();
-            repo::monitor_pipeline::upsert(state.db(), monitor_id, body, 1, now).await?
+            MonitorPipelineResponse::generated(
+                monitor_id,
+                pipeline::default_processing_graph(
+                    &state.config.zmnext.pipeline,
+                    pipeline::Analysis::from_monitor(&monitor.analysing, synopsis),
+                ),
+            )
         }
     };
     apply_or_log(state, monitor_id).await;
-    Ok(MonitorPipelineResponse::from(row))
+    Ok(response)
+}
+
+/// How long to wait for more zone edits before applying them: drawing a set of
+/// zones is several saves, and each apply restarts the pipeline.
+const ZONE_EDIT_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The monitor's zones changed: give its running zm-next worker the new ones,
+/// shortly and in the background. Does nothing for a monitor without one.
+pub fn zones_changed(state: &AppState, monitor_id: u32) {
+    /// Monitors with an apply already on its way.
+    static PENDING: std::sync::LazyLock<dashmap::DashSet<u32>> =
+        std::sync::LazyLock::new(Default::default);
+
+    if !state.config.zmnext.enabled || state.daemon_manager.is_none() {
+        return;
+    }
+    if !PENDING.insert(monitor_id) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ZONE_EDIT_SETTLE).await;
+        // Before the zones are read, so an edit from here on gets its own apply.
+        PENDING.remove(&monitor_id);
+        let Some(mgr) = &state.daemon_manager else {
+            return;
+        };
+        if !repo::zmnext_monitor::is_enabled(state.db(), monitor_id).await {
+            return;
+        }
+        if mgr.zmnext_worker_running(monitor_id).await {
+            tracing::info!("monitor {monitor_id}: zones changed; updating its zm-next worker");
+            apply_or_log(&state, monitor_id).await;
+        } else if let Err(e) = mgr.refresh_zmnext_payload(monitor_id).await {
+            // Down, perhaps waiting to be restarted after a crash.
+            tracing::warn!("monitor {monitor_id}: couldn't update its next pipeline: {e}");
+        }
+    });
 }
 
 /// Revert a monitor from zm-next: switch it off so legacy zmc/zma resume. The
@@ -387,6 +431,12 @@ async fn apply_to_worker(state: &AppState, monitor_id: u32) -> WorkerApply {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("hash not reported")
             );
+            // A crash restart gives the worker what the supervisor holds.
+            if let Err(e) = mgr.refresh_zmnext_payload(monitor_id).await {
+                tracing::warn!(
+                    "monitor {monitor_id}: a crash restart would use the old pipeline: {e}"
+                );
+            }
             WorkerApply::Configured
         }
         // A worker that has the hello but not configure yet.

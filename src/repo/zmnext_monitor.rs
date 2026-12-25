@@ -20,6 +20,17 @@ pub async fn is_enabled<C: ConnectionTrait>(db: &C, monitor_id: u32) -> bool {
     }
 }
 
+/// Every monitor switched to zm-next.
+pub async fn enabled_ids<C: ConnectionTrait>(db: &C) -> Result<Vec<u32>, DbErr> {
+    zmnext_monitor::Entity::find()
+        .select_only()
+        .column(zmnext_monitor::Column::MonitorId)
+        .filter(zmnext_monitor::Column::Enabled.eq(true))
+        .into_tuple()
+        .all(db)
+        .await
+}
+
 /// Switch the monitor to zm-next (`true`) or back to `zmc` (`false`).
 pub async fn set_enabled<C: ConnectionTrait>(
     db: &C,

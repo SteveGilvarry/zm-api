@@ -188,8 +188,9 @@ pub struct IngestConfig {
     /// Storage row id the indexed clips belong to. `None` → ZoneMinder's
     /// default (lowest-id) storage, resolved at ingest time.
     pub default_storage_id: Option<u16>,
-    /// Idle gap (seconds) after which an open event with no further detections
-    /// is auto-finalized if no `recording_saved` arrived. 0 disables.
+    /// Seconds without a detection after which an event no recording belongs to
+    /// is closed. An event with a recording ends when that is saved. 0 never
+    /// closes them.
     pub idle_finalize_seconds: u64,
 }
 
@@ -231,7 +232,7 @@ impl Default for IngestConfig {
             channel_capacity: 256,
             event_name: "zm-next".to_string(),
             default_storage_id: None,
-            idle_finalize_seconds: 0,
+            idle_finalize_seconds: 60,
         }
     }
 }

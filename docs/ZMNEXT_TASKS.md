@@ -46,7 +46,7 @@ rtsp_transport = "tcp"
 channel_capacity = 256
 event_name = "zm-next"
 # default_storage_id = 1             # else lowest-id storage
-idle_finalize_seconds = 0
+idle_finalize_seconds = 60           # closes events no recording belongs to; 0 = never
 ```
 
 The daemon controller (`[daemon].enabled`) and streaming (`[streaming].enabled`)
@@ -63,8 +63,15 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
 
 * Stable process-map id: `zm-core --monitor-id <N>` (paths ride as extra args).
 * Stop: SIGTERM, like every other daemon.
-* "Reload": regenerate the pipeline JSON from current DB rows, then restart
-  (zm-next has no live reload).
+* "Reload": regenerate the pipeline JSON from current DB rows, then restart.
+* A saved pipeline graph or a zone edit is applied in place with `configure`
+  when the worker takes one, otherwise with a restart. Zone edits wait a second
+  for more, so drawing several zones is one change. A crash restart brings back
+  the pipeline as last changed.
+* With `[zmnext.share_inference]` on and no `zm-infer` running, workers start
+  anyway: they capture and record without detections, report that they are
+  degraded, and connect once the daemon is up. zm-api tries it again every
+  minute.
 * Supervision/backoff/watchdog/reconcile are the shared `ManagedProcess` paths.
 * Flipping the flag tears the other daemon down on the next `start_monitor`.
 
@@ -72,14 +79,18 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
 
 zm-next folded `store_filesystem` + `store_event` into one `store` plugin with a
 `mode`. The generator emits a single `store` stage and maps the monitor's
-ZoneMinder function to the mode:
+`Recording` and `Analysing` settings to the mode. The old `Function` column is
+not read, as `zmc` hasn't read it since 1.37:
 
-| ZM function | `store.mode` |
-|-------------|--------------|
-| `Record` | `continuous` |
-| `Mocord` | `both` |
-| `Modect`, `Nodect` | `event` |
-| `Monitor`/`None` | `continuous` (default) |
+| `Recording` | `Analysing` | `store.mode` | Was `Function` |
+|-------------|-------------|--------------|----------------|
+| `Always` | `None` | `continuous` | `Record` |
+| `Always` | `Always` | `both` | `Mocord` |
+| `OnMotion` | any | `event` | `Modect`, `Nodect` |
+| `None` | any | no `store` stage | `Monitor` |
+
+With `Analysing` = `None` the generated pipeline has no detector either. A
+stored graph runs whatever stages it holds.
 
 `continuous`/`both` emit `max_secs`; `event`/`both` emit `pre_roll_sec`,
 `post_roll_sec`, `max_buffer_sec`, `trigger_types` (all tunable in
@@ -135,6 +146,20 @@ One event is open per monitor at a time; `detection`/`description` decorate the
 open row (and open one themselves if they arrive before `recording_opening`,
 which then adopts it).
 
+* A monitor with `Recording` = `None` gets no events. Its detections still go to
+  live viewers.
+* An event that no recording joins ends with its last detection, once
+  `idle_finalize_seconds` pass without another.
+* A `recording_opening` with a new `clip_token` while another recording is open
+  means the worker died before saving that one. Its event ends when its file was
+  last written, and the new recording gets its own event.
+* Event times are stored in the server's local time, as ZoneMinder stores them,
+  and the date in the clip path is the local one.
+
+zm-api keeps one connection open to every zm-next worker for these events,
+whether or not anyone is watching. It asks for events only, and for video and
+audio while there is a viewer.
+
 ## The per-monitor switch
 
 `zmnext_monitor (monitor_id, enabled, updated_at)` is a zm-api-owned table. A
@@ -150,7 +175,9 @@ that creates the table.
 
 The flag makes every step reversible:
 
-1. `POST /api/v3/monitors/<N>/zmnext`.
+1. `POST /api/v3/monitors/<N>/zmnext`. No graph is stored: the monitor runs the
+   pipeline made from its settings and zones, and follows changes to them. Save
+   one with `PUT /api/v3/monitors/<N>/pipeline` to run something else.
 2. zm-api stops legacy zmc/zma and spawns the zm-next worker, which opens its
    **own** RTSP connection (no shared
    `/dev/shm`, no DB writes from zm-next — a clean parallel run).

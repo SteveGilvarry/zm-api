@@ -18,7 +18,7 @@ no schema for: the zm-next **processing plugin graph**.
 | Concern | Owner | Delivery to worker |
 |---|---|---|
 | Capture URL, credentials, transport | `Monitors.Path`/`User`/`Pass` | re-derived every spawn; creds split out (`split_url_credentials`) and piped over stdin — **never persisted** |
-| Recording mode (`store`) | `Monitors.Function` → `StoreMode` | injected at compose time |
+| Recording mode (`store`) | `Monitors.Recording` + `Analysing` → `StoreMode` | injected at compose time |
 | Zones (detection include/exclude, privacy) | `Monitors` → `Zones` (with `Type`) | injected at compose time (see Phase 1/5) |
 | **Processing plugin graph** (decode→detect→track→analytics→describe→audio→outputs + per-plugin cfg) | **new zm-api `monitor_pipeline` table** | the stored doc *is* the graph |
 
@@ -133,9 +133,10 @@ subtleties of ZM's motion world do not carry over.
   validated; reload re-pipes over stdin (existing path).
 
 ### Phase 2 — "Make this monitor zm-next"
-Endpoint that (a) sets `UseZmNext=1` and (b) materializes a default
-processing-graph doc (from a template merged with `[zmnext.pipeline]` defaults).
-Reversible (clear flag → dormant doc). Reconcile/restart picks it up.
+Endpoint that switches the monitor on in `zmnext_monitor` and returns the graph
+it runs. The default graph is not stored (changed 2026-12-25): the stored copy
+had no zones and kept later ones out. Reversible (clear flag → a stored graph
+stays, dormant). Reconcile/restart picks it up.
 
 ### Phase 3 — ONVIF discover → onboard
 - Resolve the `CreateMonitorRequest` construction (add `Default` or a focused

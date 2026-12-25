@@ -15,9 +15,32 @@ pub struct MonitorPipelineResponse {
     /// The processing plugin graph document: `{ "plugins": [ {id,kind,cfg,children}, ... ] }`.
     #[schema(value_type = Object)]
     pub graph: Value,
+    /// `false`: nothing is stored for this monitor, and `graph` is what zm-api
+    /// makes from its settings. Its zones are added when the worker starts.
+    #[serde(default = "stored_by_default")]
+    pub stored: bool,
     /// RFC 3339 timestamps.
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn stored_by_default() -> bool {
+    true
+}
+
+impl MonitorPipelineResponse {
+    /// The graph of a monitor that has none stored.
+    pub fn generated(monitor_id: u32, graph: Value) -> Self {
+        let now = crate::util::time::rfc3339_offset(jiff::Timestamp::now());
+        Self {
+            monitor_id,
+            version: 1,
+            graph,
+            stored: false,
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
 }
 
 /// The column holds UTC digits; label them as the instant they are.
@@ -34,6 +57,7 @@ impl From<monitor_pipeline::Model> for MonitorPipelineResponse {
             monitor_id: m.monitor_id,
             version: m.version,
             graph,
+            stored: true,
             created_at: rfc3339(m.created_at),
             updated_at: rfc3339(m.updated_at),
         }

@@ -24,13 +24,22 @@
 //!    back in its payload — with duration and end time, then closes the session.
 //!
 //! At most one event is open per monitor at a time, matching ZoneMinder's
-//! per-monitor event model.
+//! per-monitor event model. A monitor whose `Recording` is `None` gets no
+//! events at all, as in ZoneMinder; its detections still reach live viewers.
+//!
+//! An event normally ends with its recording. Two cases have no such end: a
+//! detection that no recording follows closes once it goes quiet
+//! (`idle_finalize_seconds`), and a recording whose worker died closes when
+//! the monitor's next one starts.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crate::util::time;
+use crate::util::{time, utc_to_datetime, utc_to_naive_local, utc_to_timestamp};
 use jiff::civil::DateTime as Civil;
+use jiff::Timestamp;
 use rust_decimal::Decimal;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
@@ -43,7 +52,7 @@ use super::detail::{
 };
 use crate::configure::synopsis::SynopsisConfig;
 use crate::configure::zmnext::IngestConfig;
-use crate::entity::sea_orm_active_enums::{FrameType, Scheme, SynopsisStatus};
+use crate::entity::sea_orm_active_enums::{FrameType, Recording, Scheme, SynopsisStatus};
 use crate::entity::{event_synopsis, events, frames, monitors, states, storage};
 use crate::error::AppResult;
 use crate::repo;
@@ -55,7 +64,16 @@ use crate::streaming::source::{protocol, MonitorEvent, MonitorEventEnvelope};
 struct OpenEvent {
     event_id: u64,
     monitor_id: u32,
-    start: Civil,
+    start: Timestamp,
+    /// When something last happened in it, by the worker's clock.
+    last: Timestamp,
+    /// The same by ours, to tell that it has gone quiet.
+    touched: Instant,
+    /// The recording that belongs to it, by its clip token. Until there is
+    /// one, only detections hold the event open.
+    recording: Option<String>,
+    /// Where that recording is being written.
+    clip: Option<PathBuf>,
     frames: u32,
     alarm_frames: u32,
     tot_score: u64,
@@ -66,17 +84,38 @@ struct OpenEvent {
 }
 
 impl OpenEvent {
-    fn new(event_id: u64, monitor_id: u32, start: Civil) -> Self {
+    fn new(event_id: u64, monitor_id: u32, start: Timestamp) -> Self {
         Self {
             event_id,
             monitor_id,
             start,
+            last: start,
+            touched: Instant::now(),
+            recording: None,
+            clip: None,
             frames: 0,
             alarm_frames: 0,
             tot_score: 0,
             max_score: 0,
             labels: BTreeSet::new(),
         }
+    }
+
+    fn touch(&mut self, when: Timestamp) {
+        self.last = self.last.max(when);
+        self.touched = Instant::now();
+    }
+
+    /// The end of a recording that was cut short, known by `now` at the latest:
+    /// when its file was last written, if that can be read.
+    fn recorded_until(&self, now: Timestamp) -> Timestamp {
+        self.clip
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+            .and_then(|t| Timestamp::try_from(t).ok())
+            .map_or(now, |written| {
+                written.clamp(self.start, now.max(self.start))
+            })
     }
 
     /// Fold one detection's score into the running aggregate and return the
@@ -107,7 +146,14 @@ struct MonitorDims {
     storage_id: Option<u16>,
     /// Filesystem root of the resolved storage (for building the clip path).
     storage_path: Option<String>,
+    /// `Recording` is not `None`: activity on this monitor makes events.
+    records: bool,
+    read_at: Instant,
 }
+
+/// How long a monitor's row is trusted before it is read again, so an edit to
+/// its recording setting or storage applies without a restart.
+const MONITOR_CACHE: Duration = Duration::from_secs(10);
 
 /// Consumes [`MonitorEventEnvelope`]s and writes Events/Frames rows (and, for
 /// `review_assets`, `event_synopsis` rows).
@@ -184,15 +230,81 @@ impl EventIngestor {
     /// logged and skipped; the task itself only ends when the router is gone.
     pub async fn run(mut self, mut rx: mpsc::Receiver<MonitorEventEnvelope>) {
         info!("zm-next event ingest task started");
-        while let Some(env) = rx.recv().await {
-            if let Err(e) = self.handle(&env).await {
-                warn!(
-                    "zm-next ingest: monitor {} event {:#06x} failed: {}",
-                    env.monitor_id, env.event.code, e
-                );
+        let idle = match self.config.idle_finalize_seconds {
+            0 => None,
+            secs => Some(Duration::from_secs(secs)),
+        };
+        let mut ticker = tokio::time::interval(
+            idle.map_or(Duration::from_secs(3600), |d| d / 2)
+                .max(Duration::from_millis(500)),
+        );
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                env = rx.recv() => {
+                    let Some(env) = env else { break };
+                    if let Err(e) = self.handle(&env).await {
+                        warn!(
+                            "zm-next ingest: monitor {} event {:#06x} failed: {}",
+                            env.monitor_id, env.event.code, e
+                        );
+                    }
+                }
+                _ = ticker.tick() => {
+                    if let Some(idle) = idle {
+                        self.close_quiet_events(idle).await;
+                    }
+                }
             }
         }
         info!("zm-next event ingest task stopped (router dropped)");
+    }
+
+    /// End the events only detections held open, once none has come for `idle`.
+    /// One with a recording ends with the recording instead.
+    async fn close_quiet_events(&mut self, idle: Duration) {
+        let quiet: Vec<OpenEvent> = self
+            .open
+            .values()
+            .filter(|o| o.recording.is_none() && o.touched.elapsed() >= idle)
+            .cloned()
+            .collect();
+        for open in quiet {
+            if let Err(e) = self.close_event(&open, open.last).await {
+                // Still in `open`, so the next tick tries again.
+                warn!(
+                    "zm-next ingest: monitor {} could not close event {}: {e}",
+                    open.monitor_id, open.event_id
+                );
+                continue;
+            }
+            debug!(
+                "zm-next ingest: monitor {} event {} had no recording and went quiet; closed",
+                open.monitor_id, open.event_id
+            );
+            self.open.remove(&open.monitor_id);
+        }
+    }
+
+    /// End an event that gets no `recording_saved` to end it.
+    async fn close_event(&self, open: &OpenEvent, end: Timestamp) -> AppResult<()> {
+        let seconds = end.duration_since(open.start).as_millis() as f64 / 1000.0;
+        events::ActiveModel {
+            id: Set(open.event_id),
+            end_date_time: Set(Some(utc_to_datetime(end))),
+            length: Set(decimal_seconds(seconds)),
+            ..Default::default()
+        }
+        .update(&*self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether activity on this monitor belongs in an event: one is open, or
+    /// the monitor records.
+    async fn makes_events(&mut self, monitor_id: u32) -> AppResult<bool> {
+        Ok(self.open.contains_key(&monitor_id) || self.monitor_dims(monitor_id).await?.records)
     }
 
     async fn handle(&mut self, env: &MonitorEventEnvelope) -> AppResult<()> {
@@ -244,6 +356,9 @@ impl EventIngestor {
                 hub.publish(live);
             }
         }
+        if !self.makes_events(monitor_id).await? {
+            return Ok(());
+        }
         let when = event_time(ev);
         let cause = non_empty(detail.cause_summary());
         let score = detail.peak_score();
@@ -259,6 +374,7 @@ impl EventIngestor {
                 .get_mut(&monitor_id)
                 .expect("session opened above");
             let frame_no = open.record_detection(score);
+            open.touch(when);
             for obj in &detail.objects {
                 let label = obj.label.trim();
                 if !label.is_empty() {
@@ -273,7 +389,7 @@ impl EventIngestor {
             event_id: Set(event_id),
             frame_id: Set(frame_no),
             r#type: Set(FrameType::Alarm),
-            time_stamp: Set(crate::util::utc_to_timestamp(time::civil_utc(when))),
+            time_stamp: Set(utc_to_timestamp(when)),
             delta: Set(delta),
             score: Set(score),
             ..Default::default()
@@ -302,6 +418,9 @@ impl EventIngestor {
             .as_deref()
             .and_then(|j| DescriptionDetail::parse(j).ok())
             .unwrap_or_default();
+        if !self.makes_events(monitor_id).await? {
+            return Ok(());
+        }
         let when = event_time(ev);
         // A description on its own still implies activity worth a row.
         let event_id = self.ensure_open_event(monitor_id, when, None).await?;
@@ -326,7 +445,13 @@ impl EventIngestor {
     /// Push an event's description text to the NL/semantic search index. No-op
     /// when search is disabled or the text is empty. Indexing failures are
     /// logged and swallowed — they must never break event ingest.
-    async fn index_for_search(&self, monitor_id: u32, event_id: u64, when: Civil, text: String) {
+    async fn index_for_search(
+        &self,
+        monitor_id: u32,
+        event_id: u64,
+        when: Timestamp,
+        text: String,
+    ) {
         let Some(search) = self.search.as_ref() else {
             return;
         };
@@ -338,7 +463,7 @@ impl EventIngestor {
             .get(&monitor_id)
             .map(|o| o.labels.iter().cloned().collect())
             .unwrap_or_default();
-        let ts = time::civil_utc(when).as_second();
+        let ts = when.as_second();
         if let Err(e) = search
             .index_text(event_id, monitor_id, ts, classes, text)
             .await
@@ -365,21 +490,57 @@ impl EventIngestor {
         let when = event_time(ev);
         let cause = cause_from_trigger(detail.trigger.as_deref());
 
+        // The row as it is now: a clip placed by a stale one would land in the
+        // storage the monitor used to have.
+        self.dims.remove(&monitor_id);
+
+        // A different recording still open never got saved: its worker died.
+        // Sharing its event would send both clips to one file.
+        if let Some(lost) = self
+            .open
+            .get(&monitor_id)
+            .filter(|o| {
+                o.recording
+                    .as_ref()
+                    .is_some_and(|token| *token != detail.clip_token)
+            })
+            .cloned()
+        {
+            warn!(
+                "zm-next ingest: monitor {monitor_id} started another recording before event {} \
+                 was saved; closing that event",
+                lost.event_id
+            );
+            self.close_event(&lost, lost.recorded_until(when)).await?;
+            self.open.remove(&monitor_id);
+        }
+
         // Adopt an event already opened by an earlier detection, else create
         // one now. Either way the id is what store_event will name the clip.
         let event_id = self
             .ensure_open_event(monitor_id, when, Some(cause.clone()))
             .await?;
-        let start = self.open.get(&monitor_id).map(|o| o.start).unwrap_or(when);
+        let mut start = when;
+        if let Some(open) = self.open.get_mut(&monitor_id) {
+            open.recording = Some(detail.clip_token.clone());
+            open.touch(when);
+            start = open.start;
+        }
         let dims = self.monitor_dims(monitor_id).await?;
 
-        let Some((dir, video_name)) = Self::clip_path(&dims, monitor_id, event_id, start) else {
+        let Some((dir, video_name)) =
+            Self::clip_path(&dims, monitor_id, event_id, utc_to_naive_local(start))
+        else {
             warn!(
                 "zm-next ingest: monitor {monitor_id} has no resolvable storage path; \
                  cannot assign a clip path for event {event_id}"
             );
             return Ok(());
         };
+
+        if let Some(open) = self.open.get_mut(&monitor_id) {
+            open.clip = Some(PathBuf::from(&dir).join(&video_name));
+        }
 
         // Record the Medium-scheme video name + the cause so playback derives
         // the same path (Cause is set here even when the row was opened by an
@@ -442,7 +603,7 @@ impl EventIngestor {
 
         let mut model = events::ActiveModel {
             id: Set(event_id),
-            end_date_time: Set(Some(time::db_datetime(end))),
+            end_date_time: Set(Some(utc_to_datetime(end))),
             default_video: Set(detail.file_name().to_string()),
             ..Default::default()
         };
@@ -459,7 +620,15 @@ impl EventIngestor {
             detail.path,
             detail.duration.unwrap_or(0.0)
         );
-        self.open.remove(&monitor_id);
+        // After a zm-api restart the saved recording's event isn't the open
+        // one; that one ends by itself.
+        if self
+            .open
+            .get(&monitor_id)
+            .is_some_and(|o| o.event_id == event_id)
+        {
+            self.open.remove(&monitor_id);
+        }
         Ok(())
     }
 
@@ -590,7 +759,7 @@ impl EventIngestor {
     async fn ensure_open_event(
         &mut self,
         monitor_id: u32,
-        start: Civil,
+        start: Timestamp,
         cause: Option<String>,
     ) -> AppResult<u64> {
         if let Some(open) = self.open.get(&monitor_id) {
@@ -603,7 +772,7 @@ impl EventIngestor {
             monitor_id: Set(monitor_id),
             name: Set(self.config.event_name.clone()),
             cause: Set(cause),
-            start_date_time: Set(Some(time::db_datetime(start))),
+            start_date_time: Set(Some(utc_to_datetime(start))),
             state_id: Set(state_id),
             width: Set(dims.width),
             height: Set(dims.height),
@@ -626,7 +795,11 @@ impl EventIngestor {
     }
 
     async fn monitor_dims(&mut self, monitor_id: u32) -> AppResult<MonitorDims> {
-        if let Some(d) = self.dims.get(&monitor_id) {
+        if let Some(d) = self
+            .dims
+            .get(&monitor_id)
+            .filter(|d| d.read_at.elapsed() < MONITOR_CACHE)
+        {
             return Ok(d.clone());
         }
         let dims = match monitors::Entity::find_by_id(monitor_id)
@@ -641,6 +814,8 @@ impl EventIngestor {
                     height: m.height,
                     storage_id,
                     storage_path,
+                    records: m.recording != Recording::None,
+                    read_at: Instant::now(),
                 }
             }
             None => MonitorDims {
@@ -648,6 +823,8 @@ impl EventIngestor {
                 height: 0,
                 storage_id: None,
                 storage_path: None,
+                records: false,
+                read_at: Instant::now(),
             },
         };
         self.dims.insert(monitor_id, dims.clone());
@@ -674,7 +851,8 @@ impl EventIngestor {
     /// Medium scheme: `{storage}/{monitor}/{YYYY-MM-DD}/{event_id}` +
     /// `{event_id}-video.mp4`. This is exactly what ZoneMinder's playback
     /// derives, so handing it to `store_event` keeps the clip natively
-    /// resolvable. `None` when the storage path is unknown.
+    /// resolvable. `start` is the server's local time, whose date ZoneMinder
+    /// puts in the path. `None` when the storage path is unknown.
     fn clip_path(
         dims: &MonitorDims,
         monitor_id: u32,
@@ -692,19 +870,12 @@ impl EventIngestor {
     }
 }
 
-/// EVENT timestamp to use for a row: the wall-clock TLV when present, else now.
-fn event_time(ev: &MonitorEvent) -> Civil {
+/// When the event happened: the wall-clock TLV when present, else now.
+fn event_time(ev: &MonitorEvent) -> Timestamp {
     ev.wall_clock_us
-        .and_then(micros_to_naive)
-        .unwrap_or_else(time::utc_now)
-}
-
-/// Convert unix-epoch microseconds to a naive-UTC datetime.
-fn micros_to_naive(us: u64) -> Option<Civil> {
-    let us = i64::try_from(us).ok()?;
-    jiff::Timestamp::from_microsecond(us)
-        .ok()
-        .map(time::utc_civil)
+        .and_then(|us| i64::try_from(us).ok())
+        .and_then(|us| Timestamp::from_microsecond(us).ok())
+        .unwrap_or_else(Timestamp::now)
 }
 
 /// Seconds (possibly fractional) as a ZoneMinder `Decimal`, clamped at 0.
@@ -746,7 +917,7 @@ mod tests {
 
     #[test]
     fn open_event_aggregates_scores() {
-        let start = micros_to_naive(1_700_000_000_000_000).unwrap();
+        let start = Timestamp::from_second(1_700_000_000).unwrap();
         let mut open = OpenEvent::new(42, 1, start);
 
         assert_eq!(open.record_detection(80), 1);
@@ -758,13 +929,6 @@ mod tests {
         assert_eq!(open.tot_score, 210);
         assert_eq!(open.max_score, 90);
         assert_eq!(open.avg_score(), 70);
-    }
-
-    #[test]
-    fn micros_round_trip_to_known_instant() {
-        // 2023-11-14T22:13:20 UTC
-        let dt = micros_to_naive(1_700_000_000_000_000).unwrap();
-        assert_eq!(time::civil_utc(dt).as_second(), 1_700_000_000);
     }
 
     #[test]
@@ -799,8 +963,10 @@ mod tests {
             height: 1080,
             storage_id: Some(1),
             storage_path: Some("/var/lib/zm/events/".to_string()),
+            records: true,
+            read_at: Instant::now(),
         };
-        let start = micros_to_naive(1_700_000_000_000_000).unwrap(); // 2023-11-14 22:13:20 UTC
+        let start: Civil = "2023-11-14T22:13:20".parse().unwrap();
         let (dir, name) = EventIngestor::clip_path(&dims, 3, 512, start).unwrap();
         assert_eq!(dir, "/var/lib/zm/events/3/2023-11-14/512");
         assert_eq!(name, "512-video.mp4");

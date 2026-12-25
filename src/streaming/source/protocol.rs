@@ -127,6 +127,11 @@ pub const EVENT_WORKER_STATE: u16 = 0x0401; // unconfigured / configuring / runn
 pub const EVENT_STREAM_AUTH_FAILED: u16 = 0x0402; // camera answered 401/403; slow retry
 pub const EVENT_WORKER_DEGRADED: u16 = 0x0403; // a dependency is down and a stage is skipped
 
+/// Client→server: which of video, audio and events this connection wants, as
+/// `{"video":bool,"audio":bool,"events":bool}`. zm-next only; it sends everything
+/// until it gets one.
+pub const MSG_TYPE_SUBSCRIBE: u8 = 0x10;
+
 /// Client→server control message type (the `0x11 Command` of zm-next's control
 /// extension). zm-api is the client; the canonical media producer (zmc) ignores
 /// inbound bytes, while zm-next's worker consumes it: `assign_recording` for the

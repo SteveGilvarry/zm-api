@@ -114,6 +114,12 @@ zm-api's own `zmnext_monitor` table, so ZoneMinder's schema needs no change. zm-
 | --- | --- | --- |
 | `zmnext.enabled` | `"auto"` | `"auto"` turns zm-next on when the worker binary is installed; `true` or `false` overrides that |
 | `zmnext.worker.binary` | `zm-core` | The worker executable: an absolute path, or a name looked up like the other daemons. Its directory must contain the `plugins/` it loads |
+| `zmnext.ingest.idle_finalize_seconds` | `60` | How long after its last detection an event with no recording is closed; `0` leaves it open |
+
+A worker follows the monitor's own settings: `Recording` and `Analysing` decide
+what is recorded and whether anything is detected, and zone changes reach a
+running worker within a few seconds. Events are written with nobody watching,
+which needs `streaming.enabled` on.
 
 zm-api supervises workers the way it supervises `zmc`, and the way zmdc.pl
 supervises `zma`: they are its children, receive their pipeline on stdin (so
