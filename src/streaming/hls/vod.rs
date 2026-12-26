@@ -442,6 +442,7 @@ mod tests {
             duration,
             timestamp: 0,
             is_keyframe: true,
+            discontinuity: false,
         }
     }
 
