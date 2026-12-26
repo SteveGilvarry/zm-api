@@ -105,7 +105,8 @@ Otherwise the monitor runs the default pipeline until the model is registered.
   maintenance audit could close or delete a long zm-next recording while it was
   still being written.
 - A camera fault reported by a zm-next worker no longer stays on the monitor's
-  zm-next status after the worker is restarted.
+  zm-next status after the worker is restarted, or after it gets a new pipeline
+  while it runs. The monitor kept showing 0.00 fps although it was capturing.
 - Deleting an event lowers the totals it was counted in: the storage's used
   space, and the monitor's hour, day, week and month figures. They stayed too
   high until the maintenance jobs corrected them. This goes for retention and
