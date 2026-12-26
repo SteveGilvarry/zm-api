@@ -288,7 +288,7 @@ mod tests {
         std::fs::create_dir(top.path().join("models-evil")).unwrap();
         std::fs::write(top.path().join("models-evil/m.onnx"), "").unwrap();
         let outside = top.path().join("outside.onnx");
-        let mut bad = vec![
+        for path in [
             "../outside.onnx",
             outside.to_str().unwrap(),
             "../models-evil/m.onnx",
@@ -297,14 +297,13 @@ mod tests {
             "folder.onnx",
             "missing.onnx",
             "",
-        ];
+        ] {
+            assert!(installed(&dir, path).is_err(), "{path}");
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, dir.join("link.onnx")).unwrap();
-            bad.push("link.onnx");
-        }
-        for path in bad {
-            assert!(installed(&dir, path).is_err(), "{path}");
+            assert!(installed(&dir, "link.onnx").is_err());
         }
         // What the editor is told leaves the path out.
         let mut g = graph("lpr", json!({ "ocr_model_path": { "$model": "ocr" } }));

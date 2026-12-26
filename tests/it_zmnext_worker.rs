@@ -457,6 +457,21 @@ async fn register_model(rig: &Rig, name: &str, path: &str) -> RowGuard {
     })
 }
 
+/// A detector beside a pose model on decoded pictures, which it needs.
+fn pose_graph(model: Value) -> Value {
+    json!({ "plugins": [
+        { "id": "d", "kind": "decode_detect", "cfg": {} },
+        { "id": "v", "kind": "decode_ffmpeg", "cfg": { "output_format": "rgb24" }, "children": [
+            { "id": "p", "kind": "detect_pose", "cfg": { "model_path": model } } ] }
+    ] })
+}
+
+/// The model [`pose_graph`]'s pose plugin has among `nodes`.
+fn pose_model(nodes: &Value) -> &Value {
+    let decode = nodes.as_array().unwrap().iter().find(|n| n["id"] == "v");
+    &decode.unwrap_or_else(|| panic!("{nodes}"))["children"][0]["cfg"]["model_path"]
+}
+
 /// A graph names a registered model. The worker gets its file, the API never
 /// says where that is, and a path is refused.
 #[tokio::test]
@@ -474,10 +489,6 @@ async fn a_graph_loads_registered_models_only() {
     let outside = common::fixtures::unique_name("outside");
     let _good = register_model(&rig, &good, "pose.onnx").await;
     let _outside = register_model(&rig, &outside, "/etc/hosts").await;
-    let graph = |model: Value| {
-        json!({ "plugins": [ { "id": "d", "kind": "decode_detect", "cfg": {}, "children": [
-            { "id": "p", "kind": "detect_pose", "cfg": { "model_path": model } } ] } ] })
-    };
     let path = format!("/monitors/{}/pipeline", rig.monitor);
 
     let file = models.join("pose.onnx");
@@ -491,7 +502,7 @@ async fn a_graph_loads_registered_models_only() {
             .app
             .request(Method::PUT, &format!("/api/v3{path}"))
             .bearer(&superuser_token())
-            .json(&graph(bad.clone()))
+            .json(&pose_graph(bad.clone()))
             .send()
             .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
@@ -500,13 +511,13 @@ async fn a_graph_loads_registered_models_only() {
             .send(
                 Method::POST,
                 &format!("{path}/validate"),
-                graph(bad.clone()),
+                pose_graph(bad.clone()),
             )
             .await;
         assert_eq!(check["valid"], false, "{bad}: {check}");
     }
 
-    let named = graph(json!({ "$model": good }));
+    let named = pose_graph(json!({ "$model": good }));
     let check = rig
         .send(Method::POST, &format!("{path}/validate"), named.clone())
         .await;
@@ -516,11 +527,13 @@ async fn a_graph_loads_registered_models_only() {
 
     rig.enable().await;
     let pipeline = rig.pipeline(0).await;
-    let detect = detector(&pipeline);
-    assert_eq!(detect["children"][0]["cfg"]["model_path"], json!(file));
+    assert_eq!(
+        *pose_model(&pipeline["plugins"][0]["children"]),
+        json!(file)
+    );
     // It named no model, so it has the configured one.
     assert_eq!(
-        detect["cfg"]["model_path"],
+        detector(&pipeline)["cfg"]["model_path"],
         "/var/lib/zm-api/models/yolo26n.onnx"
     );
     rig.finish().await;
@@ -543,13 +556,10 @@ async fn old_graphs_with_model_paths_run_only_known_models() {
     let name = common::fixtures::unique_name("old_pose");
     let _model = register_model(&rig, &name, file.to_str().unwrap()).await;
     let store = |model: &str| {
-        let graph = json!({ "plugins": [ { "id": "d", "kind": "decode_detect", "cfg": {},
-            "children": [ { "id": "p", "kind": "detect_pose", "cfg": { "model_path": model } } ]
-        } ] });
         zm_api::repo::monitor_pipeline::upsert(
             &rig.db,
             rig.monitor,
-            graph.to_string(),
+            pose_graph(json!(model)).to_string(),
             1,
             jiff::civil::date(2026, 1, 1).at(0, 0, 0, 0),
         )
@@ -557,11 +567,15 @@ async fn old_graphs_with_model_paths_run_only_known_models() {
 
     store(file.to_str().unwrap()).await.unwrap();
     let got = rig.enable().await;
-    let pose = &got["graph"]["plugins"][0]["children"][0];
-    assert_eq!(pose["cfg"]["model_path"], json!({ "$model": name }));
+    assert_eq!(
+        *pose_model(&got["graph"]["plugins"]),
+        json!({ "$model": name })
+    );
     let pipeline = rig.pipeline(0).await;
-    let pose = &detector(&pipeline)["children"][0];
-    assert_eq!(pose["cfg"]["model_path"], json!(file));
+    assert_eq!(
+        *pose_model(&pipeline["plugins"][0]["children"]),
+        json!(file)
+    );
 
     store("/etc/hosts").await.unwrap();
     rig.enable().await;
