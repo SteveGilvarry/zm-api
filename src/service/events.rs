@@ -341,10 +341,21 @@ pub async fn delete(state: &AppState, id: u32, scope: &MonitorScope) -> AppResul
     if !scope.allows(event.monitor_id, Level::Edit) {
         return Err(event_not_found(id));
     }
+    let roots = crate::service::event_storage::deletable_roots(state, &event).await?;
     // Remove the event and its child rows (frames, per-period stats) atomically,
     // then the on-disk media — the same delete the retention reaper performs.
-    events_repo::delete_with_children(state.db(), id as u64).await?;
-    crate::service::event_storage::delete_event_media(state, &event).await?;
+    match events_repo::delete_with_children(state.db(), id as u64, events_repo::IfArchived::Keep)
+        .await?
+    {
+        events_repo::Removal::Removed => {}
+        events_repo::Removal::Missing => return Err(event_not_found(id)),
+        events_repo::Removal::Archived => {
+            return Err(AppError::ConflictError(format!(
+                "Event {id} is archived. Unarchive it before deleting it."
+            )))
+        }
+    }
+    crate::service::event_storage::delete_event_media(&roots, &event).await;
     Ok(())
 }
 
@@ -571,7 +582,7 @@ mod tests {
         assert_eq!(out_upd.name, "new");
 
         // Delete — the service fetches the event first to ACL-check its
-        // monitor, deletes the row, then resolves storage to remove media. The
+        // monitor, resolves its storage, deletes the row, then the media. The
         // storage row points at an empty tempdir, so the media cleanup finds no
         // directory (a no-op) and nothing on disk is touched.
         let tmp = tempfile::tempdir().unwrap();
@@ -587,19 +598,19 @@ mod tests {
             do_delete: 1,
             enabled: 1,
         };
-        // delete_with_children runs a transaction: 7 child-table deletes
-        // (Frames + Stats + Events_Hour/Day/Week/Month + Events_Archived) then
-        // the event delete — 8 exec results.
+        // delete_with_children locks the event, then deletes it and from 8
+        // child tables. With no DiskSpace, the storage total isn't touched.
         let db_del = MockDatabase::new(DatabaseBackend::MySql)
+            .append_query_results::<EventModel, _, _>(vec![vec![mk_event(7, "old")]])
+            .append_query_results::<crate::entity::storage::Model, _, _>(vec![vec![storage]])
             .append_query_results::<EventModel, _, _>(vec![vec![mk_event(7, "old")]])
             .append_exec_results(vec![
                 MockExecResult {
                     last_insert_id: 0,
                     rows_affected: 1,
                 };
-                8
+                9
             ])
-            .append_query_results::<crate::entity::storage::Model, _, _>(vec![vec![storage]])
             .into_connection();
         let state_del = AppState::for_test_with_db(db_del);
         assert!(delete(&state_del, 7, &MonitorScope::All).await.is_ok());

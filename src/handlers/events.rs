@@ -180,6 +180,8 @@ pub async fn update_event(
     responses(
         (status = 204, description = "Event deleted"),
         (status = 401, description = "Unauthorized", body = AppResponseError),
+        (status = 404, description = "No such event", body = AppResponseError),
+        (status = 409, description = "The event is archived", body = AppResponseError),
         (status = 500, description = "Internal server error", body = AppResponseError)
     ),
     security(
