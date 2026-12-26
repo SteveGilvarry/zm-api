@@ -28,6 +28,12 @@ use zm_api::util::datetime_to_utc;
 
 const PERSON: &str = r#"{"objects":[{"label":"person","confidence":0.9,"x":1,"y":1,"w":9,"h":9}]}"#;
 
+const PARKED_CAR: &str = r#"{"type":"detection","detections":[
+    {"label":"car","confidence":0.9,"bbox":[1,1,9,9],"still":true}]}"#;
+const PERSON_BY_PARKED_CAR: &str = r#"{"type":"detection","detections":[
+    {"label":"car","confidence":0.9,"bbox":[1,1,9,9],"still":true},
+    {"label":"person","confidence":0.6,"bbox":[20,1,9,9]}]}"#;
+
 struct Rig {
     db: DatabaseConnection,
     monitor: u32,
@@ -158,6 +164,30 @@ async fn a_monitor_that_records_nothing_gets_no_events() {
     let rig = Rig::new("ingest_view_only", Recording::None, 0).await;
     rig.send(EVENT_DETECTION, at(1), PERSON).await;
     assert_eq!(rig.finish().await.len(), 0);
+}
+
+/// zm-next starts no clip for a parked car, so an event for one would have no
+/// video.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_parked_car_makes_no_event() {
+    let rig = Rig::new("ingest_parked", Recording::OnMotion, 0).await;
+    rig.send(EVENT_DETECTION, at(1), PARKED_CAR).await;
+    assert_eq!(rig.finish().await.len(), 0);
+}
+
+/// A parked car in an event that is already open doesn't add to it.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_parked_car_adds_nothing_to_an_open_event() {
+    let rig = Rig::new("ingest_parked_open", Recording::OnMotion, 0).await;
+    rig.send(EVENT_DETECTION, at(9), PERSON_BY_PARKED_CAR).await;
+    rig.send(EVENT_DETECTION, at(5), PARKED_CAR).await;
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cause.as_deref(), Some("person"));
+    assert_eq!(rows[0].alarm_frames, Some(1));
+    assert_eq!(rows[0].max_score, Some(60), "the person's, not the car's");
 }
 
 /// A detection that no recording follows must not leave an event open.

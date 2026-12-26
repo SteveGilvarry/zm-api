@@ -61,6 +61,10 @@ changes nothing.
   report one.
 - A camera fault reported by a zm-next worker no longer stays on the monitor's
   zm-next status after the worker is restarted.
+- A parked car no longer makes events on a monitor zm-next captures. Newer
+  zm-next versions mark objects that stay in one place and don't record them, so
+  each of those events would have had no video. Live viewers still get their
+  boxes.
 
 ## [3.0.0-alpha.2]
 
