@@ -388,6 +388,7 @@ mod tests {
     #[test]
     fn a_model_brings_its_input_size_along() {
         use super::onnx_info::fake_model;
+        use std::path::Path;
         let dir = tempfile::tempdir().unwrap();
         let cfg = PipelineConfig {
             model_path: dir.path().join("default.onnx"),
@@ -407,7 +408,7 @@ mod tests {
         let (size, worker) = sizes(json!({"model_path": "small"}));
         assert_eq!(size, 320);
         let file = worker["model_path"].as_str().unwrap();
-        assert!(file.ends_with("/small.onnx"), "{file}");
+        assert!(Path::new(file).ends_with("small.onnx"), "{file}");
         assert_eq!(sizes(json!({"model_path": "any"})).0, 640);
         assert_eq!(
             sizes(json!({"model_path": "any", "input_size": 960})).0,
