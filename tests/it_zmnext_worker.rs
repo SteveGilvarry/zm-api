@@ -28,6 +28,8 @@ use zm_api::streaming::source::SourceRouter;
 use zm_api::service::event_stream::StreamMessage;
 use zm_api::service::zmnext::status_row::StatusRows;
 
+static STATUS_ROWS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Rig {
     db: DatabaseConnection,
     dir: tempfile::TempDir,
@@ -191,6 +193,9 @@ impl Rig {
         (resp.status(), resp.text())
     }
 
+    /// Writes the row of every zm-next monitor in the database, and calls the
+    /// ones other tests' managers run `NotRunning`. So a test that uses this
+    /// holds [`STATUS_ROWS`].
     async fn write_status(&self) {
         StatusRows::new(
             Arc::new(self.db.clone()),
@@ -688,6 +693,7 @@ impl FakeSocket {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn the_status_row_follows_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
     use sea_orm::{ConnectionTrait, Statement};
     let rig = Rig::new("worker_status", |_| {}).await;
     rig.write_status().await;
@@ -780,6 +786,7 @@ async fn the_status_row_follows_the_worker() {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn the_workers_alarm_state_reaches_clients() {
+    let _rows = STATUS_ROWS.lock().await;
     let rig = Rig::new("worker_alarm", |_| {}).await;
     rig.enable().await;
     rig.pipeline(0).await;
@@ -824,6 +831,7 @@ async fn the_workers_alarm_state_reaches_clients() {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn alarm_orders_go_to_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
     let rig = Rig::new("worker_trigger", |_| {}).await;
     rig.enable().await;
     rig.pipeline(0).await;
