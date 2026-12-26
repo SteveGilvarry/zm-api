@@ -78,9 +78,9 @@ The per-GPU daemon is still the right design. What changed since June:
   under a live worker: worker kept running, one `worker_degraded`, self-recovered.
 - Not done: `detect_onnx` ignores `infer_endpoint` with a warning (it isn't in the
   default pipeline); no per-connection CUDA streams; no blue/green model swap.
-- zm-api: nothing new needed to start it. Two follow-ups: `zm-infer` must be
-  found next to `zm-core` when `[zmnext.worker].binary` is an absolute path, and
-  the Ping/Pong probe can replace the CPU-time `appears_hung` exemption.
+- zm-api: since 2026-12-26 it is on by default where it can work, and `zm-infer`
+  is found next to `zm-core` (see `docs/ZMNEXT_TASKS.md`). Follow-up: the
+  Ping/Pong probe can replace the CPU-time `appears_hung` exemption.
 
 ## ⚠️ Measured result (2026-06-27) — pivot
 

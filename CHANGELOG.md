@@ -38,6 +38,11 @@ changes nothing.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- zm-next workers share one copy of the detection model when the server has an
+  NVIDIA GPU and zm-next's `zm-infer` is installed. Each worker loaded its own
+  before, about 1.1 GB of memory per camera. If `zm-infer` fails a worker for two
+  minutes, zm-api restarts that worker with its own model. Set
+  `zmnext.share_inference.enabled` to `false` to keep separate models.
 - zm-next looks for objects in a camera's sub stream when the monitor has a
   `SecondPath`, and still records the main one. It opens a second connection to
   the camera, and some cameras allow only a few. Monitors with privacy zones,

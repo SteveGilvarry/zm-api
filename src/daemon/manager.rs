@@ -111,6 +111,9 @@ pub struct DaemonManager {
     /// (reconcile + API) can't double-spawn it past start_daemon_with_stdin's
     /// read-check -> spawn TOCTOU (M2; the daemon's flock is the other half).
     infer_spawn_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Monitors whose worker runs its own model although shared inference is on,
+    /// because `zm-infer` kept failing it. Until zm-api restarts.
+    own_model: Arc<RwLock<std::collections::HashSet<u32>>>,
 }
 
 impl DaemonManager {
@@ -132,6 +135,7 @@ impl DaemonManager {
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
             infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
+            own_model: Default::default(),
         }
     }
 
@@ -205,6 +209,7 @@ impl DaemonManager {
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
             infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
+            own_model: Default::default(),
         }
     }
 
@@ -340,6 +345,7 @@ impl DaemonManager {
 
         let full_path = match (command.as_str(), &self.zmnext) {
             ("zm-core", Some(rt)) => self.zmcore_binary(rt),
+            ("zm-infer", Some(rt)) => self.config.resolve_infer_binary(&self.zmcore_binary(rt)),
             _ => self.config.resolve_daemon_path(&command),
         };
 
@@ -2141,9 +2147,7 @@ impl DaemonManager {
         let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
         {
             let processes = self.processes.read().await;
-            let wanted = processes
-                .iter()
-                .any(|(id, p)| zmnext_monitor_id_from_id(id).is_some() && p.is_running());
+            let wanted = processes.values().any(shares_inference);
             let ours_to_start = processes.get(&id).is_none_or(|p| {
                 p.gave_up.is_none()
                     && matches!(p.state, ProcessState::Stopped | ProcessState::Failed)
@@ -2156,6 +2160,52 @@ impl DaemonManager {
         self.ensure_infer_daemon(&rt).await.is_ok()
     }
 
+    /// The monitors whose running worker sends its detections to `zm-infer`.
+    pub async fn shared_inference_monitors(&self) -> Vec<u32> {
+        let processes = self.processes.read().await;
+        processes
+            .values()
+            .filter(|p| shares_inference(p))
+            .filter_map(|p| p.monitor_id)
+            .collect()
+    }
+
+    /// Whether the shared-inference daemon's process is running.
+    pub async fn infer_daemon_running(&self) -> bool {
+        let Some(rt) = &self.zmnext else {
+            return false;
+        };
+        let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
+        self.daemon_state(&id).await == Some(ProcessState::Running)
+    }
+
+    /// Restart the monitor's worker with its own model instead of `zm-infer`. It
+    /// keeps that model until zm-api restarts.
+    pub async fn stop_sharing_inference(&self, monitor_id: u32) -> AppResult<DaemonResponse> {
+        self.own_model.write().await.insert(monitor_id);
+        self.restart_monitor(monitor_id).await
+    }
+
+    /// Stop the shared-inference daemon if no worker uses it: it holds its model
+    /// in memory and on the GPU for as long as it runs.
+    pub async fn stop_unused_infer_daemon(&self) -> AppResult<()> {
+        let Some(rt) = &self.zmnext else {
+            return Ok(());
+        };
+        let _spawn = self.infer_spawn_lock.lock().await;
+        let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
+        {
+            let processes = self.processes.read().await;
+            if processes.values().any(shares_inference)
+                || !processes.get(&id).is_some_and(|p| p.can_stop())
+            {
+                return Ok(());
+            }
+        }
+        info!("Stopping {id}: no zm-next worker uses it");
+        self.stop_daemon(&id).await.map(|_| ())
+    }
+
     /// Generate the monitor's pipeline JSON and (re)start its `zm-core` worker.
     /// The worker is keyed by the stable id `zm-core --monitor-id N`; the
     /// generated `--pipeline`/`--socket` paths ride as extra args so stop and
@@ -2164,16 +2214,18 @@ impl DaemonManager {
         let Some(rt) = self.zmnext.clone() else {
             return Ok(DaemonResponse::error("zm-next is not configured"));
         };
+        let monitor_id = monitor.id;
+
+        let payload = std::sync::Arc::new(self.build_zmnext_pipeline_payload(monitor, &rt).await?);
         // Shared inference: have the per-GPU daemon up before the worker, which
         // connects to it on its first detected frame. Without it the worker
         // still captures and records, says it is degraded, and keeps trying to
         // connect; reconcile keeps trying to start the daemon.
-        if let Err(e) = self.ensure_infer_daemon(&rt).await {
-            error!("monitor {}: starting without detections: {e}", monitor.id);
+        if pipeline::uses_shared_inference(&payload) {
+            if let Err(e) = self.ensure_infer_daemon(&rt).await {
+                error!("monitor {monitor_id}: starting without detections: {e}");
+            }
         }
-        let monitor_id = monitor.id;
-
-        let payload = std::sync::Arc::new(self.build_zmnext_pipeline_payload(monitor, &rt).await?);
         let socket_path = format!(
             "{}/stream_{}.sock",
             rt.socks_path.trim_end_matches('/'),
@@ -2442,10 +2494,10 @@ impl DaemonManager {
 
         // Shared inference (Phase 1): when enabled, route detection to the per-GPU
         // zm-infer daemon by injecting `infer_endpoint`/`gpu_id` into each detect
-        // node's cfg. Injected here (after graph validation, never persisted); off
-        // by default. The daemon itself is supervised separately.
+        // node's cfg. Injected here (after graph validation, never persisted).
+        // The daemon itself is supervised separately.
         let si = &rt.config.share_inference;
-        if si.enabled {
+        if si.enabled && !self.own_model.read().await.contains(&monitor_id) {
             let socket = si.socket_name.replace("{gpu}", &si.gpu_id.to_string());
             let endpoint = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
             pipeline::inject_shared_inference(&mut value, &endpoint, si.gpu_id);
@@ -3603,6 +3655,15 @@ fn zmnext_monitor_id_from_id(id: &str) -> Option<u32> {
     }
 }
 
+/// Whether this is a running worker whose pipeline sends detections to
+/// `zm-infer`.
+fn shares_inference(p: &ManagedProcess) -> bool {
+    p.is_running()
+        && p.stdin_payload
+            .as_deref()
+            .is_some_and(|payload| pipeline::uses_shared_inference(payload))
+}
+
 /// Stable process-map id for the per-GPU `zm-infer` inference daemon. The
 /// `--socket` path rides as an extra arg, not in the id, so every call site
 /// derives the same key. One daemon per GPU.
@@ -4608,6 +4669,18 @@ mod tests {
         let mut p = ManagedProcess::new(worker, "w", "zm-core", vec![], true, Some(9));
         p.set_state(ProcessState::Running);
         manager.register_daemon(p).await;
+        install();
+        assert!(!manager.retry_infer_daemon().await, "it has no detector");
+        std::fs::remove_file(&exe).unwrap();
+        let mut doc = serde_json::json!({"plugins": [{"kind": "decode_detect"}]});
+        pipeline::inject_shared_inference(&mut doc, "/run/zm/zm_infer_gpu0.sock", 0);
+        manager
+            .processes
+            .write()
+            .await
+            .get_mut(worker)
+            .unwrap()
+            .stdin_payload = Some(Arc::new(serde_json::to_vec(&doc).unwrap()));
         assert!(!manager.retry_infer_daemon().await, "not installed yet");
         install();
         assert!(manager.retry_infer_daemon().await);

@@ -74,6 +74,13 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
   anyway: they capture and record without detections, report that they are
   degraded, and connect once the daemon is up. zm-api tries it again every
   minute.
+* `[zmnext.share_inference].enabled` is `"auto"` by default: on when `zm-infer`
+  is installed (next to `zm-core`, or in the daemon directories), `detect_hw` is
+  `auto` or `cuda`, and zm-api can open `/dev/nvidia<gpu_id>` when it starts.
+  Under `"auto"` only, a worker that `zm-infer` fails for two minutes is
+  restarted with its own model until zm-api restarts, and `zm-infer` is stopped
+  a minute after the last worker using it. See `service::zmnext::shared_inference`.
+* `zm-infer` is started only for a worker whose pipeline has a detector.
 * Supervision/backoff/watchdog/reconcile are the shared `ManagedProcess` paths.
 * Flipping the flag tears the other daemon down on the next `start_monitor`.
 
