@@ -46,6 +46,9 @@ pub struct DetectedObject {
     /// Names of the zones the box falls in.
     #[serde(default)]
     pub zones: Vec<String>,
+    /// It has stayed in one place for a while, such as a parked car.
+    #[serde(default)]
+    pub still: bool,
 }
 
 impl DetectedObject {
@@ -87,11 +90,22 @@ impl DetectionDetail {
         serde_json::from_str(json)
     }
 
+    /// The objects that count as activity: all but the still ones.
+    pub fn active_objects(&self) -> impl Iterator<Item = &DetectedObject> {
+        self.objects.iter().filter(|o| !o.still)
+    }
+
+    /// Whether every object in it is still. zm-next raises no alarm and starts
+    /// no recording for such a detection.
+    pub fn nothing_moved(&self) -> bool {
+        !self.objects.is_empty() && self.active_objects().next().is_none()
+    }
+
     /// A short, human-readable cause string ("person, car") for the Event row,
-    /// de-duplicated and order-preserving. Empty when there are no objects.
+    /// de-duplicated and order-preserving. Empty when no object is active.
     pub fn cause_summary(&self) -> String {
         let mut labels: Vec<&str> = Vec::new();
-        for obj in &self.objects {
+        for obj in self.active_objects() {
             let label = obj.label.trim();
             if !label.is_empty() && !labels.contains(&label) {
                 labels.push(label);
@@ -100,12 +114,11 @@ impl DetectionDetail {
         labels.join(", ")
     }
 
-    /// Highest confidence across all objects, scaled to ZoneMinder's 0–100
-    /// integer score domain. 0 when there are no objects.
+    /// Highest confidence across the active objects, scaled to ZoneMinder's
+    /// 0–100 integer score domain. 0 when there are none.
     pub fn peak_score(&self) -> u16 {
         let peak = self
-            .objects
-            .iter()
+            .active_objects()
             .map(|o| o.confidence)
             .fold(0.0f32, f32::max);
         (peak.clamp(0.0, 1.0) * 100.0).round() as u16
@@ -428,6 +441,21 @@ mod tests {
         assert_eq!(d.frame_pts_us, Some(123));
         assert_eq!((d.frame_w, d.frame_h), (Some(640), Some(360)));
         assert_eq!(d.kind.as_deref(), Some("detection"));
+    }
+
+    #[test]
+    fn still_objects_are_not_activity() {
+        let parse = |json| DetectionDetail::parse(json).unwrap();
+        let both = parse(
+            r#"{"detections":[{"label":"car","confidence":0.9,"still":true},
+                {"label":"person","confidence":0.6}]}"#,
+        );
+        assert_eq!(both.cause_summary(), "person");
+        assert_eq!(both.peak_score(), 60);
+        assert!(!both.nothing_moved());
+        assert!(parse(r#"{"detections":[{"label":"car","still":true}]}"#).nothing_moved());
+        // A motion event names no objects, but something moved.
+        assert!(!parse(r#"{"type":"motion","regions":[[1,2,3,4]]}"#).nothing_moved());
     }
 
     #[test]

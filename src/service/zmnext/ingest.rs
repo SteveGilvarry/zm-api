@@ -356,7 +356,8 @@ impl EventIngestor {
                 hub.publish(live);
             }
         }
-        if !self.makes_events(monitor_id).await? {
+        // No recording follows a parked car, so its event would have no video.
+        if detail.nothing_moved() || !self.makes_events(monitor_id).await? {
             return Ok(());
         }
         let when = event_time(ev);
@@ -375,7 +376,7 @@ impl EventIngestor {
                 .expect("session opened above");
             let frame_no = open.record_detection(score);
             open.touch(when);
-            for obj in &detail.objects {
+            for obj in detail.active_objects() {
                 let label = obj.label.trim();
                 if !label.is_empty() {
                     open.labels.insert(label.to_lowercase());
