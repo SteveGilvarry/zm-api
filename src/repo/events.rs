@@ -318,6 +318,93 @@ pub async fn delete(state: &AppState, id: u64) -> Result<DeleteResult, DbErr> {
     Events::delete_by_id(id).exec(state.db()).await
 }
 
+/// Add a new event to its monitor's counts, as zmc does for the events it
+/// opens. ZoneMinder's triggers keep them up to date from there, but leave the
+/// first step to whoever inserts the event.
+pub async fn count_new(
+    db: &DatabaseConnection,
+    event_id: u64,
+    monitor_id: u32,
+    start: sea_orm::prelude::DateTime,
+) -> Result<(), DbErr> {
+    use crate::entity::event_summaries::{self, Column as Summary};
+    use crate::entity::{events_day, events_hour, events_month, events_week};
+    use sea_query::{Expr, OnConflict};
+
+    let event_id =
+        u32::try_from(event_id).map_err(|e| DbErr::Custom(format!("event {event_id}: {e}")))?;
+    macro_rules! add_to {
+        ($($period:ident),*) => {$(
+            $period::Entity::insert($period::ActiveModel {
+                event_id: Set(event_id),
+                monitor_id: Set(monitor_id),
+                start_date_time: Set(Some(start)),
+                disk_space: Set(None),
+            })
+            .exec_without_returning(db)
+            .await?;
+        )*};
+    }
+    add_to!(events_hour, events_day, events_week, events_month);
+
+    let mut counts = OnConflict::column(Summary::MonitorId);
+    for column in [
+        Summary::HourEvents,
+        Summary::DayEvents,
+        Summary::WeekEvents,
+        Summary::MonthEvents,
+        Summary::TotalEvents,
+    ] {
+        let now = Expr::col((event_summaries::Entity, column));
+        counts.value(column, Expr::expr(now.if_null(0)).add(1));
+    }
+    event_summaries::Entity::insert(event_summaries::ActiveModel {
+        monitor_id: Set(monitor_id),
+        hour_events: Set(Some(1)),
+        day_events: Set(Some(1)),
+        week_events: Set(Some(1)),
+        month_events: Set(Some(1)),
+        total_events: Set(Some(1)),
+        ..Default::default()
+    })
+    .on_conflict(counts)
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+
+/// Record how much room an event's files take, and add the difference to its
+/// storage's total. The triggers carry it into the monitor's counts.
+pub async fn set_disk_space(
+    db: &DatabaseConnection,
+    event_id: u64,
+    bytes: u64,
+) -> Result<(), DbErr> {
+    use crate::entity::storage;
+    use sea_query::Expr;
+
+    let Some(event) = Events::find_by_id(event_id).one(db).await? else {
+        return Ok(());
+    };
+    events::ActiveModel {
+        id: Set(event_id),
+        disk_space: Set(Some(bytes)),
+        ..Default::default()
+    }
+    .update(db)
+    .await?;
+    let added = bytes as i64 - event.disk_space.unwrap_or(0) as i64;
+    storage::Entity::update_many()
+        .col_expr(
+            storage::Column::DiskSpace,
+            Expr::expr(Expr::col(storage::Column::DiskSpace).if_null(0)).add(added),
+        )
+        .filter(storage::Column::Id.eq(event.storage_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 /// Delete an event and all of its child rows in a single transaction.
 ///
 /// ZoneMinder's `Frames` and the per-period stats tables

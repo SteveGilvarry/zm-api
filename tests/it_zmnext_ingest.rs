@@ -28,6 +28,12 @@ use zm_api::util::datetime_to_utc;
 
 const PERSON: &str = r#"{"objects":[{"label":"person","confidence":0.9,"x":1,"y":1,"w":9,"h":9}]}"#;
 
+const PARKED_CAR: &str = r#"{"type":"detection","detections":[
+    {"label":"car","confidence":0.9,"bbox":[1,1,9,9],"still":true}]}"#;
+const PERSON_BY_PARKED_CAR: &str = r#"{"type":"detection","detections":[
+    {"label":"car","confidence":0.9,"bbox":[1,1,9,9],"still":true},
+    {"label":"person","confidence":0.6,"bbox":[20,1,9,9]}]}"#;
+
 struct Rig {
     db: DatabaseConnection,
     monitor: u32,
@@ -111,8 +117,10 @@ impl Rig {
             .all(&db)
             .await
             .unwrap();
-        let _ = events::Entity::delete_many()
-            .filter(events::Column::MonitorId.eq(monitor))
+        for event in &found {
+            let _ = zm_api::repo::events::delete_with_children(&db, event.id).await;
+        }
+        let _ = zm_api::entity::event_summaries::Entity::delete_by_id(monitor)
             .exec(&db)
             .await;
         found
@@ -156,6 +164,30 @@ async fn a_monitor_that_records_nothing_gets_no_events() {
     let rig = Rig::new("ingest_view_only", Recording::None, 0).await;
     rig.send(EVENT_DETECTION, at(1), PERSON).await;
     assert_eq!(rig.finish().await.len(), 0);
+}
+
+/// zm-next starts no clip for a parked car, so an event for one would have no
+/// video.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_parked_car_makes_no_event() {
+    let rig = Rig::new("ingest_parked", Recording::OnMotion, 0).await;
+    rig.send(EVENT_DETECTION, at(1), PARKED_CAR).await;
+    assert_eq!(rig.finish().await.len(), 0);
+}
+
+/// A parked car in an event that is already open doesn't add to it.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_parked_car_adds_nothing_to_an_open_event() {
+    let rig = Rig::new("ingest_parked_open", Recording::OnMotion, 0).await;
+    rig.send(EVENT_DETECTION, at(9), PERSON_BY_PARKED_CAR).await;
+    rig.send(EVENT_DETECTION, at(5), PARKED_CAR).await;
+    let rows = rig.finish().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cause.as_deref(), Some("person"));
+    assert_eq!(rows[0].alarm_frames, Some(1));
+    assert_eq!(rows[0].max_score, Some(60), "the person's, not the car's");
 }
 
 /// A detection that no recording follows must not leave an event open.
@@ -269,6 +301,95 @@ async fn a_recording_cut_short_ends_with_its_file() {
     assert_eq!(rows.len(), 2);
     assert_eq!(datetime_to_utc(rows[0].end_date_time.unwrap()), died);
     assert_eq!(rows[0].length.to_string(), "15.00");
+}
+
+/// The console's counts and the storage's total include what zm-next records.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_recording_is_counted_like_one_of_zmcs() {
+    use zm_api::entity::{event_summaries, events_hour, storage};
+    let rig = Rig::new("ingest_counts", Recording::Always, 0).await;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_string_lossy();
+    let store = insert_storage(&rig.db, "ingest_counts", &path, Scheme::Medium)
+        .await
+        .unwrap();
+    let _storage = RowGuard::storage(store.id);
+    monitors::ActiveModel {
+        id: Set(rig.monitor),
+        storage_id: Set(Some(store.id)),
+        ..Default::default()
+    }
+    .update(&rig.db)
+    .await
+    .unwrap();
+
+    let (db, monitor) = (rig.db.clone(), rig.monitor);
+    for (n, size) in [(1usize, 1000usize), (2, 500)] {
+        let token = format!(r#"{{"clip_token":"{n}","trigger":"continuous"}}"#);
+        rig.send(EVENT_RECORDING_OPENING, at(60), &token).await;
+        let mut rows = Vec::new();
+        for _ in 0..100 {
+            rows = rig.rows().await;
+            if rows.get(n - 1).is_some_and(|r| !r.default_video.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let row = &rows[n - 1];
+        assert_eq!(row.disk_space, None);
+        let day = row.start_date_time.unwrap().date().to_string();
+        let dir = root.path().join(format!("{monitor}/{day}/{}", row.id));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join(&row.default_video);
+        std::fs::write(&clip, vec![0u8; size]).unwrap();
+        std::fs::write(dir.join("notes.json"), [0u8; 24]).unwrap();
+        let saved = format!(r#"{{"path":"{}","event_id":{}}}"#, clip.display(), row.id);
+        rig.send(EVENT_RECORDING_SAVED, at(30), &saved).await;
+    }
+
+    let mut rows = Vec::new();
+    let mut total = None;
+    for _ in 0..100 {
+        rows = rig.rows().await;
+        let store = storage::Entity::find_by_id(store.id).one(&db).await;
+        total = store.unwrap().unwrap().disk_space;
+        if total == Some(1548) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sizes: Vec<_> = rows.iter().map(|r| r.disk_space).collect();
+    assert_eq!(sizes, [Some(1024), Some(524)]);
+    assert_eq!(total, Some(1548));
+
+    let summary = event_summaries::Entity::find_by_id(monitor).one(&db).await;
+    let summary = summary.unwrap().unwrap();
+    for count in [
+        summary.hour_events,
+        summary.day_events,
+        summary.week_events,
+        summary.month_events,
+        summary.total_events,
+    ] {
+        assert_eq!(count, Some(2), "{summary:?}");
+    }
+    let hour = events_hour::Entity::find()
+        .filter(events_hour::Column::MonitorId.eq(monitor))
+        .order_by_asc(events_hour::Column::EventId)
+        .all(&db)
+        .await
+        .unwrap();
+    let counted: Vec<_> = hour
+        .iter()
+        .map(|h| (h.event_id, h.start_date_time))
+        .collect();
+    let events: Vec<_> = rows
+        .iter()
+        .map(|r| (r.id as u32, r.start_date_time))
+        .collect();
+    assert_eq!(counted, events);
+    rig.finish().await;
 }
 
 /// After a zm-api restart the running recording's event is unknown, so a

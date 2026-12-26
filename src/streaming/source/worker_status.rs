@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 use super::protocol::{
-    MonitorEvent, WorkerHello, EVENT_CAPTURE_FAILED, EVENT_CAPTURE_RESUMED,
+    MonitorEvent, WorkerHello, WorkerRates, EVENT_CAPTURE_FAILED, EVENT_CAPTURE_RESUMED,
     EVENT_CONNECTION_FAILED, EVENT_CONNECTION_RESTORED, EVENT_STATE_CHANGED,
     EVENT_STREAM_AUTH_FAILED, EVENT_WORKER_DEGRADED, EVENT_WORKER_STATE,
 };
@@ -111,6 +111,9 @@ pub struct WorkerStatus {
     /// [`Self::alarm`].
     #[serde(skip)]
     last_alarm: Option<WorkerAlarm>,
+    /// The frame rates in its latest STATS. Zero for a worker that sends none.
+    #[serde(skip)]
+    pub rates: WorkerRates,
 }
 
 /// One change, as sent to SSE subscribers.
@@ -144,6 +147,7 @@ impl WorkerStatus {
         self.streams.clear();
         self.degraded.clear();
         self.last_alarm = None;
+        self.rates = WorkerRates::default();
         if !hello.state.is_empty() {
             self.state = Some(hello.state.clone());
         }

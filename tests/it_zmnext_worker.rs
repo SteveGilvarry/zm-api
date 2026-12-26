@@ -22,6 +22,7 @@ use zm_api::daemon::DaemonManager;
 use zm_api::entity::{monitors, zmnext_monitor};
 use zm_api::server::state::AppState;
 use zm_api::streaming::source::protocol::build_control_message;
+use zm_api::streaming::source::worker_status::WorkerStatus;
 use zm_api::streaming::source::SourceRouter;
 
 use zm_api::service::event_stream::StreamMessage;
@@ -162,6 +163,18 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("last status: {body}");
+    }
+
+    /// Wait until what the worker has said about itself is `settled`.
+    async fn worker_says(&self, settled: impl Fn(&WorkerStatus) -> bool) {
+        for _ in 0..50 {
+            let status = self.router().worker_status(self.monitor);
+            if status.is_some_and(|s| settled(&s)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the worker never said so");
     }
 
     async fn alarm(&self, body: Value) -> (StatusCode, String) {
@@ -422,6 +435,56 @@ async fn a_camera_is_captured_without_the_shared_inference_daemon() {
     rig.finish().await;
 }
 
+/// Shared inference that turned itself on takes nothing away: a worker that
+/// `zm-infer` keeps failing gets its own model, and `zm-infer`, which nobody
+/// uses then, stops.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
+    use zm_api::service::zmnext::shared_inference::Watch;
+    let rig = Rig::new("worker_fallback", |c| c.share_inference.enabled = true).await;
+    // Found next to zm-core.
+    let infer = rig.dir.path().join("zm-infer");
+    std::fs::write(&infer, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&infer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    rig.enable().await;
+    let shared = rig.pipeline(0).await;
+    assert!(detector(&shared)["cfg"].get("infer_endpoint").is_some());
+    assert!(rig.manager.infer_daemon_running().await);
+
+    let socket = FakeSocket::open(&rig);
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    rig.worker_says(|_| true).await;
+    let mut watch = Watch::new(rig.manager.clone(), Some(rig.router().clone()));
+    let start = std::time::Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    watch.check(at(0)).await;
+    watch.check(at(300)).await;
+    assert!(given(rig.dir.path(), 1).is_none(), "nothing is wrong yet");
+
+    socket.events.send(no_detections()).unwrap();
+    rig.worker_says(|w| w.degraded.contains_key("zm-infer"))
+        .await;
+    watch.check(at(310)).await;
+    watch.check(at(420)).await;
+    assert!(given(rig.dir.path(), 1).is_none(), "it may still recover");
+    watch.check(at(430)).await;
+    let own = rig.pipeline(1).await;
+    assert!(detector(&own)["cfg"].get("infer_endpoint").is_none());
+
+    watch.check(at(440)).await;
+    assert!(rig.manager.infer_daemon_running().await);
+    watch.check(at(500)).await;
+    assert!(!rig.manager.infer_daemon_running().await);
+
+    // A later start keeps its own model, and doesn't bring zm-infer back.
+    rig.manager.restart_monitor(rig.monitor).await.unwrap();
+    let again = rig.pipeline(2).await;
+    assert!(detector(&again)["cfg"].get("infer_endpoint").is_none());
+    assert!(!rig.manager.infer_daemon_running().await);
+    rig.finish().await;
+}
+
 /// A camera with a sub stream is opened twice: recorded from one, watched from
 /// the other. Edits to the monitor's `SecondPath` reach the worker.
 #[tokio::test]
@@ -492,6 +555,19 @@ fn camera_lost() -> Vec<u8> {
     let detail = json!({"type": "capture_failed", "stream_id": 0}).to_string();
     let mut p = 0x0105u16.to_le_bytes().to_vec();
     p.push(0x02);
+    p.extend_from_slice(&(detail.len() as u16).to_le_bytes());
+    p.extend_from_slice(detail.as_bytes());
+    build_control_message(0x06, 1, &p)
+}
+
+/// worker_degraded, as a worker says it when `zm-infer` doesn't answer.
+fn no_detections() -> Vec<u8> {
+    let detail = json!({"type": "worker_degraded", "component": "zm-infer",
+                        "effect": "detections_dropped", "degraded": true,
+                        "reason": "connect failed"})
+    .to_string();
+    let mut p = 0x0403u16.to_le_bytes().to_vec();
+    p.push(0x10);
     p.extend_from_slice(&(detail.len() as u16).to_le_bytes());
     p.extend_from_slice(detail.as_bytes());
     build_control_message(0x06, 1, &p)
@@ -599,6 +675,27 @@ async fn the_status_row_follows_the_worker() {
     let body = rig.status_when(|_| true).await;
     assert_eq!(body["status"], "Connected", "{body}");
     assert_eq!(body["capture_fps"], "0.00");
+
+    // STATS: two u64 counts, then the rates in thousandths.
+    let mut stats = vec![0u8; 16];
+    for (tag, milli) in [(1u8, 25_970u32), (2, 5_004)] {
+        stats.extend([tag, 4, 0]);
+        stats.extend(milli.to_le_bytes());
+    }
+    let mut stats = build_control_message(0x04, 1, &stats);
+    stats[6] = 0; // it comes on the video stream
+    socket.events.send(stats).unwrap();
+    let mut fps = Value::Null;
+    for _ in 0..50 {
+        rig.write_status().await;
+        let body = rig.status_when(|_| true).await;
+        fps = json!([body["capture_fps"], body["analysis_fps"]]);
+        if fps[0] != "0.00" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(fps, json!(["25.97", "5.00"]));
     // The same status again still moves the time: clients take an old one for a
     // monitor that went away.
     rig.db
@@ -634,7 +731,9 @@ async fn the_status_row_follows_the_worker() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(rig.status_when(|_| true).await["status"], "Running");
+    let body = rig.status_when(|_| true).await;
+    assert_eq!(body["status"], "Running");
+    assert_eq!(body["capture_fps"], "0.00", "no camera, no frames");
 
     rig.manager.stop_monitor(rig.monitor).await.unwrap();
     rig.write_status().await;

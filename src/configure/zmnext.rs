@@ -53,7 +53,8 @@ impl Default for SecretsConfig {
     }
 }
 
-/// `[zmnext].enabled` as written: a boolean, or `"auto"`.
+/// `[zmnext].enabled` or `[zmnext.share_inference].enabled` as written: a
+/// boolean, or `"auto"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EnabledSetting {
     #[default]
@@ -78,7 +79,7 @@ impl<'de> Deserialize<'de> for EnabledSetting {
                 "true" | "on" | "yes" => Ok(Self::On),
                 "false" | "off" | "no" => Ok(Self::Off),
                 other => Err(serde::de::Error::custom(format!(
-                    "zmnext.enabled must be true, false or \"auto\", not {other:?}"
+                    "`enabled` must be true, false or \"auto\", not {other:?}"
                 ))),
             },
         }
@@ -95,6 +96,37 @@ impl ZmNextConfig {
             EnabledSetting::Auto => worker_installed,
         };
     }
+}
+
+impl ShareInferenceConfig {
+    /// Settle `enabled` from the setting. Auto needs `zm-infer`, a detector that
+    /// may use CUDA (`detect_hw`), and an NVIDIA GPU this account can open.
+    /// `gpu_works` is only asked when the rest holds.
+    pub fn resolve(&mut self, detect_hw: &str, installed: bool, gpu_works: impl FnOnce() -> bool) {
+        self.enabled = match self.setting {
+            EnabledSetting::On => true,
+            EnabledSetting::Off => false,
+            EnabledSetting::Auto => {
+                installed && matches!(detect_hw, "auto" | "cuda") && gpu_works()
+            }
+        };
+    }
+
+    /// Whether a worker `zm-infer` keeps failing gets its own model back. Not
+    /// when the operator asked for shared inference outright.
+    pub fn falls_back(&self) -> bool {
+        self.enabled && self.setting == EnabledSetting::Auto
+    }
+}
+
+/// Whether the NVIDIA driver lets this account open GPU `gpu_id`. Opening the
+/// device makes the driver bring the GPU up, so a broken one fails here.
+pub fn nvidia_gpu_works(gpu_id: u32) -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/nvidia{gpu_id}"))
+        .is_ok()
 }
 
 /// On-demand worker commands (`snapshot_now`, `describe_now`) sent over the
@@ -118,21 +150,32 @@ impl Default for CommandsConfig {
 }
 
 /// Shared GPU inference: route detection to a per-GPU `zm-infer` daemon instead
-/// of each worker owning its own CUDA context + ORT session. Off by default.
-/// When enabled, zm-api injects `infer_endpoint`/`gpu_id` into each detect node's
+/// of each worker owning its own CUDA context + ORT session. On by default where
+/// it can work. When enabled, zm-api injects `infer_endpoint`/`gpu_id` into each detect node's
 /// cfg at compose time and supervises the daemon.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ShareInferenceConfig {
-    /// Master switch. Off → every worker runs its own local inference as before.
+    /// `true`, `false`, or `"auto"` (the default). Auto turns it on when
+    /// `zm-infer` is installed and the GPU works, and gives a worker its own
+    /// model again if `zm-infer` keeps failing it. Resolved into
+    /// [`Self::enabled`] at startup.
+    #[serde(rename = "enabled")]
+    pub setting: EnabledSetting,
+    /// Whether it is on, after resolving `setting`. Off → every worker runs its
+    /// own local inference.
+    #[serde(skip)]
     pub enabled: bool,
     /// GPU the daemon runs on (single-GPU for now; multi-GPU mapping later).
     pub gpu_id: u32,
     /// Daemon socket filename under the stream-socket dir; `{gpu}` is replaced
     /// with `gpu_id` (e.g. `zm_infer_gpu0.sock`).
     pub socket_name: String,
-    /// Batched-engine knobs forwarded to the worker's remote client.
+    /// The most frames `zm-infer` runs through the model at once. 1 by default:
+    /// with several cameras the batch size keeps changing between runs, and that
+    /// makes each run many times slower than taking frames one by one.
     pub max_batch: u32,
+    /// How long `zm-infer` waits for a batch to fill, in microseconds.
     pub max_wait_us: u32,
 }
 
@@ -240,11 +283,12 @@ impl Default for IngestConfig {
 impl Default for ShareInferenceConfig {
     fn default() -> Self {
         Self {
+            setting: EnabledSetting::Auto,
             enabled: false,
             gpu_id: 0,
             socket_name: "zm_infer_gpu{gpu}.sock".to_string(),
-            max_batch: 8,
-            max_wait_us: 2000,
+            max_batch: 1,
+            max_wait_us: 0,
         }
     }
 }
@@ -306,5 +350,46 @@ mod tests {
         let mut on = parse("[zmnext]\nenabled = true").unwrap();
         on.resolve(false);
         assert!(on.enabled);
+    }
+
+    #[test]
+    fn shared_inference_turns_itself_on_only_where_it_can_work() {
+        let resolved = |setting, hw: &str, installed, gpu| {
+            let mut c = ShareInferenceConfig {
+                setting,
+                ..Default::default()
+            };
+            c.resolve(hw, installed, || gpu);
+            c.enabled
+        };
+        use EnabledSetting::{Auto, Off, On};
+        assert!(resolved(Auto, "auto", true, true));
+        assert!(resolved(Auto, "cuda", true, true));
+        assert!(!resolved(Auto, "auto", false, true), "no zm-infer");
+        assert!(!resolved(Auto, "auto", true, false), "no GPU");
+        assert!(!resolved(Auto, "cpu", true, true), "told to use the CPU");
+        assert!(resolved(On, "auto", false, false));
+        assert!(!resolved(Off, "auto", true, true));
+
+        #[derive(Deserialize)]
+        struct Doc {
+            zmnext: ZmNextConfig,
+        }
+        // As the environment gives it: APP_ZMNEXT__SHARE_INFERENCE__ENABLED.
+        for (text, want) in [
+            ("", Auto),
+            ("enabled = true", On),
+            ("enabled = \"false\"", Off),
+        ] {
+            let doc: Doc = config::Config::builder()
+                .add_source(config::File::from_str(
+                    &format!("[zmnext.share_inference]\n{text}"),
+                    config::FileFormat::Toml,
+                ))
+                .build()
+                .and_then(|c| c.try_deserialize())
+                .unwrap();
+            assert_eq!(doc.zmnext.share_inference.setting, want, "{text}");
+        }
     }
 }

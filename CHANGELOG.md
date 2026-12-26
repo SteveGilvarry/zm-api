@@ -35,9 +35,19 @@ changes nothing.
   zm-next without asking about each monitor. `zmnext_available` is left out for a
   monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
   says there.
+- Capture and analysis frame rates for monitors zm-next captures, which showed as
+  0.00. They need zm-next from 26 December 2026 (commit `7b528e2`) or later.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- zm-next workers share one copy of the detection model when the server has an
+  NVIDIA GPU and zm-next's `zm-infer` is installed. Each worker loaded its own
+  before, about 1.1 GB of memory per camera. If `zm-infer` fails a worker for two
+  minutes, zm-api restarts that worker with its own model. Set
+  `zmnext.share_inference.enabled` to `false` to keep separate models.
+- The service keeps CUDA's compiled kernels in `/var/lib/zm-api/cuda-cache`. The
+  detection model took about 40 seconds to load at every start without it, and a
+  second with it.
 - zm-next looks for objects in a camera's sub stream when the monitor has a
   `SecondPath`, and still records the main one. It opens a second connection to
   the camera, and some cameras allow only a few. Monitors with privacy zones,
@@ -53,13 +63,19 @@ changes nothing.
   to releases left out the ONVIF discovery routes
   (`/api/v3/discovery/probe`, `inspect` and `onboard`). The server's own
   document had them.
+- Events recorded by zm-next count in the console's hour, day, week, month and
+  total figures, and the size of their files counts toward the storage's used
+  space. Neither did before.
 - ZoneMinder's console shows monitors zm-next captures as running. zm-api writes
   their `Monitor_Status` rows, as zmc does for its own. Without one, the
   maintenance audit could close or delete a long zm-next recording while it was
-  still being written. The rows have no frame rate, because zm-next doesn't
-  report one.
+  still being written.
 - A camera fault reported by a zm-next worker no longer stays on the monitor's
   zm-next status after the worker is restarted.
+- A parked car no longer makes events on a monitor zm-next captures. Newer
+  zm-next versions mark objects that stay in one place and don't record them, so
+  each of those events would have had no video. Live viewers still get their
+  boxes.
 
 ## [3.0.0-alpha.2]
 
