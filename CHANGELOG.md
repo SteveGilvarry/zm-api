@@ -49,6 +49,9 @@ changes nothing.
   pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ### Fixed
+- Events recorded by zm-next count in the console's hour, day, week, month and
+  total figures, and the size of their files counts toward the storage's used
+  space. Neither did before.
 - ZoneMinder's console shows monitors zm-next captures as running. zm-api writes
   their `Monitor_Status` rows, as zmc does for its own. Without one, the
   maintenance audit could close or delete a long zm-next recording while it was

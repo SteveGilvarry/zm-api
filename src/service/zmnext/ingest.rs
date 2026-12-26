@@ -33,7 +33,7 @@
 //! the monitor's next one starts.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -298,7 +298,20 @@ impl EventIngestor {
         }
         .update(&*self.db)
         .await?;
+        if let Some(clip) = &open.clip {
+            self.record_disk_space(open.event_id, clip).await;
+        }
         Ok(())
+    }
+
+    /// Record the room an event's files take, now that its clip is finished.
+    async fn record_disk_space(&self, event_id: u64, clip: &Path) {
+        let Some(bytes) = event_bytes(event_id, clip) else {
+            return;
+        };
+        if let Err(e) = repo::events::set_disk_space(&self.db, event_id, bytes).await {
+            warn!("zm-next ingest: event {event_id}'s disk space isn't recorded: {e}");
+        }
     }
 
     /// Whether activity on this monitor belongs in an event: one is open, or
@@ -614,6 +627,8 @@ impl EventIngestor {
             model.frames = Set(Some(f));
         }
         model.update(&*self.db).await?;
+        self.record_disk_space(event_id, Path::new(&detail.path))
+            .await;
 
         info!(
             "zm-next ingest: monitor {monitor_id} indexed clip {:?} ({}s) → event {event_id}",
@@ -789,6 +804,14 @@ impl EventIngestor {
             "zm-next ingest: opened event {} for monitor {monitor_id}",
             model.id
         );
+        if let Err(e) =
+            repo::events::count_new(&self.db, model.id, monitor_id, utc_to_datetime(start)).await
+        {
+            warn!(
+                "zm-next ingest: event {} isn't in the event counts: {e}",
+                model.id
+            );
+        }
         self.open
             .insert(monitor_id, OpenEvent::new(model.id, monitor_id, start));
         Ok(model.id)
@@ -868,6 +891,20 @@ impl EventIngestor {
         let video_name = format!("{event_id}-video.mp4");
         Some((dir, video_name))
     }
+}
+
+/// The size of everything in the event's directory, which has its clip in it.
+/// A clip the worker named itself, because it got no assignment, shares its
+/// directory with others and counts alone. `None` when there is no clip.
+fn event_bytes(event_id: u64, clip: &Path) -> Option<u64> {
+    let own = std::fs::metadata(clip).ok()?.len();
+    let dir = clip.parent()?;
+    if dir.file_name()?.to_str()? != event_id.to_string() {
+        return Some(own);
+    }
+    let files = std::fs::read_dir(dir).ok()?.flatten();
+    let sizes = files.filter_map(|f| f.metadata().ok().filter(|m| m.is_file()));
+    Some(sizes.map(|m| m.len()).sum())
 }
 
 /// When the event happened: the wall-clock TLV when present, else now.
