@@ -27,8 +27,33 @@ changes nothing.
   and in takeover mode zm-api runs `zmneolink.pl` when neolink is installed.
   This has not been tried with a real camera.
 
+- `at` on monitor actions: the time a scheduled action runs, as an hour, a minute
+  and days of the week, instead of a cron spec in `schedule`.
+- `zmnext.pipeline.models_dir`, the directory a pipeline's models have to be in.
+  It defaults to the one `model_path` is in.
+
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- **zm-next pipelines name their models.** `model_path` and the other model
+  settings take `{"$model": "<name>"}`, a model registered and enabled under
+  `/api/v3/ai/models`, and no longer a path. A saved pipeline with a path keeps
+  working if the path is the configured model's or a registered model's. With any
+  other path the monitor runs the default pipeline, and the log says why.
+- A zm-next pipeline may only use settings zm-api knows for each plugin. Saving
+  refuses others, and in a saved pipeline they are ignored with a warning.
+
+### Security
+- Someone allowed to edit a monitor could have its zm-next worker open any file
+  the service can read, by giving it as a model. Pipelines now use registered
+  models only, from the models directory.
+- `describe_vlm.server_url` in a pipeline can no longer point at a cloud metadata
+  service, as was already so for the other addresses.
+- A schedule may hold only digits, `*`, `,`, `-`, `/`, spaces and tabs. Other
+  whitespace was let through and copied to the crontab. On Rocky and other
+  systems with cronie, `crontab` refuses the whole file over one such line, so
+  no scheduled job or action could be changed until it was gone. A line
+  `crontab` refuses is now left out and the rest installed; the cron jobs API
+  names it.
 
 ## [3.0.0-alpha.2]
 

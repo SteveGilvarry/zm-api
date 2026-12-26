@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
-use crate::service::zmnext::{graph, pipeline};
+use crate::service::zmnext::{graph, models::Models, pipeline};
 
 /// Fetch a monitor's stored processing graph, after verifying the caller can
 /// access the monitor. 404 if the monitor is unknown/forbidden or has no graph.
@@ -38,12 +38,28 @@ pub async fn get(
         ),
         None => None,
     };
-    row.map(MonitorPipelineResponse::from).ok_or_else(|| {
+    let row = row.ok_or_else(|| {
         AppError::NotFoundError(Resource {
             details: vec![("monitor_id".into(), monitor_id.to_string())],
             resource_type: ResourceType::Monitor,
         })
-    })
+    })?;
+    stored_response(state, row).await
+}
+
+/// A stored graph as the API returns it: one saved when a model was a path
+/// names the model instead, so it can be sent back as it is.
+async fn stored_response(
+    state: &AppState,
+    row: crate::entity::monitor_pipeline::Model,
+) -> AppResult<MonitorPipelineResponse> {
+    let mut response = MonitorPipelineResponse::from(row);
+    models(state).await?.name_paths(&mut response.graph);
+    Ok(response)
+}
+
+async fn models(state: &AppState) -> AppResult<Models> {
+    Models::load(state.db(), &state.config.zmnext.pipeline).await
 }
 
 /// Validate and replace a monitor's processing graph, then best-effort restart
@@ -57,9 +73,12 @@ pub async fn replace(
 ) -> AppResult<MonitorPipelineResponse> {
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
     graph::validate_graph(&graph_doc).map_err(AppError::BadRequestError)?;
+    let with_models = with_models(state, &graph_doc)
+        .await?
+        .map_err(AppError::BadRequestError)?;
     if let Some((schemas, _)) = worker_schemas(state, monitor_id).await {
         let errors = crate::service::zmnext::control::validate_graph_with_schemas(
-            &graph_doc,
+            &with_models,
             &schemas,
             crate::service::zmnext::control::SecretRule::LiteralOrReference,
         );
@@ -152,7 +171,7 @@ pub async fn enable_zmnext(
         .await?;
 
     let response = match repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await? {
-        Some(existing) => MonitorPipelineResponse::from(existing),
+        Some(existing) => stored_response(state, existing).await?,
         None => {
             let monitor = repo::monitors::find_by_id(state.db(), monitor_id)
                 .await?
@@ -290,6 +309,14 @@ async fn restore_graph(
     Ok(())
 }
 
+/// `graph_doc` as the worker would get it, with a path for each model it names,
+/// or why one can't be used. Never stored or returned: the paths are the
+/// server's business.
+async fn with_models(state: &AppState, graph_doc: &Value) -> AppResult<Result<Value, String>> {
+    let mut graph = graph_doc.clone();
+    Ok(models(state).await?.resolve(&mut graph).map(|()| graph))
+}
+
 /// Check a graph without saving it, for the pipeline editor. Uses the
 /// worker's plugin schemas when it offers them, otherwise zm-api's built-in
 /// plugin list.
@@ -301,16 +328,23 @@ pub async fn validate(
 ) -> AppResult<crate::dto::response::monitor_pipeline::PipelineValidationResponse> {
     use crate::dto::response::monitor_pipeline::PipelineValidationResponse;
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
-    if let Err(message) = graph::validate_graph(graph_doc) {
-        return Ok(PipelineValidationResponse {
-            valid: false,
-            checked_against: "builtin".into(),
-            errors: vec![crate::service::zmnext::control::PathError {
-                path: String::new(),
-                message,
-            }],
-        });
-    }
+    let checked = match graph::validate_graph(graph_doc) {
+        Ok(()) => with_models(state, graph_doc).await?,
+        Err(message) => Err(message),
+    };
+    let with_models = match checked {
+        Ok(graph) => graph,
+        Err(message) => {
+            return Ok(PipelineValidationResponse {
+                valid: false,
+                checked_against: "builtin".into(),
+                errors: vec![crate::service::zmnext::control::PathError {
+                    path: String::new(),
+                    message,
+                }],
+            })
+        }
+    };
     let Some((schemas, source)) = worker_schemas(state, monitor_id).await else {
         return Ok(PipelineValidationResponse {
             valid: true,
@@ -319,7 +353,7 @@ pub async fn validate(
         });
     };
     let errors = crate::service::zmnext::control::validate_graph_with_schemas(
-        graph_doc,
+        &with_models,
         &schemas,
         crate::service::zmnext::control::SecretRule::LiteralOrReference,
     );

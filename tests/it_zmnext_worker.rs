@@ -334,3 +334,134 @@ async fn a_camera_is_captured_without_the_shared_inference_daemon() {
     assert!(endpoint.is_some_and(|e| e.ends_with("zm_infer_gpu0.sock")));
     rig.finish().await;
 }
+
+/// Register a model; gone again when the guard drops.
+async fn register_model(rig: &Rig, name: &str, path: &str) -> RowGuard {
+    let model = rig
+        .send(
+            Method::POST,
+            "/ai/models",
+            json!({ "name": name, "model_path": path, "framework": "ONNX", "enabled": 1 }),
+        )
+        .await;
+    let id = model["id"].as_u64().unwrap() as u32;
+    RowGuard::new(format!("AI_Models#{id}"), move |db| async move {
+        let _ = zm_api::entity::ai_models::Entity::delete_by_id(id)
+            .exec(&db)
+            .await;
+    })
+}
+
+/// A graph names a registered model. The worker gets its file, the API never
+/// says where that is, and a path is refused.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_graph_loads_registered_models_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().canonicalize().unwrap();
+    std::fs::write(models.join("pose.onnx"), "").unwrap();
+    let models_dir = models.clone();
+    let rig = Rig::new("worker_models", move |c| {
+        c.pipeline.models_dir = Some(models_dir);
+    })
+    .await;
+    let good = common::fixtures::unique_name("pose");
+    let outside = common::fixtures::unique_name("outside");
+    let _good = register_model(&rig, &good, "pose.onnx").await;
+    let _outside = register_model(&rig, &outside, "/etc/hosts").await;
+    let graph = |model: Value| {
+        json!({ "plugins": [ { "id": "d", "kind": "decode_detect", "cfg": {}, "children": [
+            { "id": "p", "kind": "detect_pose", "cfg": { "model_path": model } } ] } ] })
+    };
+    let path = format!("/monitors/{}/pipeline", rig.monitor);
+
+    let file = models.join("pose.onnx");
+    for bad in [
+        json!("/etc/hosts"),
+        json!(file),
+        json!({ "$model": "nobody" }),
+        json!({ "$model": outside }),
+    ] {
+        let resp = rig
+            .app
+            .request(Method::PUT, &format!("/api/v3{path}"))
+            .bearer(&superuser_token())
+            .json(&graph(bad.clone()))
+            .send()
+            .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+        assert!(!resp.text().contains("/etc/hosts"), "{}", resp.text());
+        let check = rig
+            .send(
+                Method::POST,
+                &format!("{path}/validate"),
+                graph(bad.clone()),
+            )
+            .await;
+        assert_eq!(check["valid"], false, "{bad}: {check}");
+    }
+
+    let named = graph(json!({ "$model": good }));
+    let check = rig
+        .send(Method::POST, &format!("{path}/validate"), named.clone())
+        .await;
+    assert_eq!(check["valid"], true, "{check}");
+    let saved = rig.send(Method::PUT, &path, named.clone()).await;
+    assert_eq!(saved["graph"], named, "names, not paths");
+
+    rig.enable().await;
+    let pipeline = rig.pipeline(0).await;
+    let detect = detector(&pipeline);
+    assert_eq!(detect["children"][0]["cfg"]["model_path"], json!(file));
+    // It named no model, so it has the configured one.
+    assert_eq!(
+        detect["cfg"]["model_path"],
+        "/var/lib/zm-api/models/yolo26n.onnx"
+    );
+    rig.finish().await;
+}
+
+/// Graphs saved while a model was a path: one the server knows still runs, and
+/// is returned by name; any other gives way to the default pipeline.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn old_graphs_with_model_paths_run_only_known_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().canonicalize().unwrap();
+    std::fs::write(models.join("pose.onnx"), "").unwrap();
+    let file = models.join("pose.onnx");
+    let models_dir = models.clone();
+    let rig = Rig::new("worker_old_models", move |c| {
+        c.pipeline.models_dir = Some(models_dir);
+    })
+    .await;
+    let name = common::fixtures::unique_name("old_pose");
+    let _model = register_model(&rig, &name, file.to_str().unwrap()).await;
+    let store = |model: &str| {
+        let graph = json!({ "plugins": [ { "id": "d", "kind": "decode_detect", "cfg": {},
+            "children": [ { "id": "p", "kind": "detect_pose", "cfg": { "model_path": model } } ]
+        } ] });
+        zm_api::repo::monitor_pipeline::upsert(
+            &rig.db,
+            rig.monitor,
+            graph.to_string(),
+            1,
+            jiff::civil::date(2026, 1, 1).at(0, 0, 0, 0),
+        )
+    };
+
+    store(file.to_str().unwrap()).await.unwrap();
+    let got = rig.enable().await;
+    let pose = &got["graph"]["plugins"][0]["children"][0];
+    assert_eq!(pose["cfg"]["model_path"], json!({ "$model": name }));
+    let pipeline = rig.pipeline(0).await;
+    let pose = &detector(&pipeline)["children"][0];
+    assert_eq!(pose["cfg"]["model_path"], json!(file));
+
+    store("/etc/hosts").await.unwrap();
+    rig.enable().await;
+    let pipeline = rig.pipeline(1).await;
+    assert!(!pipeline.to_string().contains("/etc/hosts"), "{pipeline}");
+    detector(&pipeline);
+    rig.finish().await;
+}

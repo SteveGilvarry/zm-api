@@ -116,7 +116,16 @@ zm-api's own `zmnext_monitor` table, so ZoneMinder's schema needs no change. zm-
 | --- | --- | --- |
 | `zmnext.enabled` | `"auto"` | `"auto"` turns zm-next on when the worker binary is installed; `true` or `false` overrides that |
 | `zmnext.worker.binary` | `zm-core` | The worker executable: an absolute path, or a name looked up like the other daemons. Its directory must contain the `plugins/` it loads |
+| `zmnext.pipeline.model_path` | `/var/lib/zm-api/models/yolo26n.onnx` | The object detection model used where a monitor's pipeline names none |
+| `zmnext.pipeline.models_dir` | the directory `model_path` is in | Where the models a pipeline may name have to be. A registered model outside it isn't loaded |
 | `zmnext.ingest.idle_finalize_seconds` | `60` | How long after its last detection an event with no recording is closed; `0` leaves it open |
+
+A monitor's stored pipeline names its models and never gives a path:
+`"model_path": {"$model": "yolo-pose"}`. The name is one registered under
+`/api/v3/ai/models`, which takes System permission to change. It has to be
+enabled, and its file has to be an `.onnx` file inside `zmnext.pipeline.models_dir`
+(symbolic links are followed first). Both are checked when the pipeline is saved
+and each time the worker starts.
 
 A worker follows the monitor's own settings: `Recording` and `Analysing` decide
 what is recorded and whether anything is detected, and zone changes reach a
