@@ -35,6 +35,9 @@ changes nothing.
   zm-next without asking about each monitor. `zmnext_available` is left out for a
   monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
   says there.
+- A monitor's `AnalysisFPSLimit` applies when zm-next captures it. It needs
+  zm-next from 26 December 2026 (commit `830a852`) or later, and a monitor with a
+  saved pipeline sets `max_fps` on its detector instead.
 - Capture and analysis frame rates for monitors zm-next captures, which showed as
   0.00. They need zm-next from 26 December 2026 (commit `7b528e2`) or later.
 

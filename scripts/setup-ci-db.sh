@@ -42,7 +42,7 @@ process_schema() {
     
     if [ ! -f "$SCHEMA_FILE" ]; then
         log_info "Downloading ZoneMinder schema..."
-        curl -sL https://raw.githubusercontent.com/ZoneMinder/zoneminder/master/db/zm_create.sql.in -o "$SCHEMA_FILE"
+        curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/ZoneMinder/zoneminder/master/db/zm_create.sql.in -o "$SCHEMA_FILE"
     fi
     
     log_debug "Processing schema file..."

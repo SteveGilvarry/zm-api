@@ -28,6 +28,8 @@ use zm_api::streaming::source::SourceRouter;
 use zm_api::service::event_stream::StreamMessage;
 use zm_api::service::zmnext::status_row::StatusRows;
 
+static STATUS_ROWS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Rig {
     db: DatabaseConnection,
     dir: tempfile::TempDir,
@@ -191,6 +193,9 @@ impl Rig {
         (resp.status(), resp.text())
     }
 
+    /// Writes the row of every zm-next monitor in the database, and calls the
+    /// ones other tests' managers run `NotRunning`. So a test that uses this
+    /// holds [`STATUS_ROWS`].
     async fn write_status(&self) {
         StatusRows::new(
             Arc::new(self.db.clone()),
@@ -524,6 +529,39 @@ async fn a_second_path_is_captured_for_detection() {
     rig.finish().await;
 }
 
+/// The monitor's `AnalysisFPSLimit` reaches the detector, but only one that has
+/// the setting: a worker refuses a key its schema doesn't have.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn the_analysis_limit_reaches_a_detector_that_has_one() {
+    let rig = Rig::new("worker_max_fps", |_| {}).await;
+    let limit = |fps: f64| {
+        let path = format!("/monitors/{}", rig.monitor);
+        let rig = &rig;
+        async move {
+            rig.send(Method::PATCH, &path, json!({ "analysis_fps_limit": fps }))
+                .await
+        }
+    };
+    let max_fps = |p: &Value| detector(p)["cfg"].get("max_fps").cloned();
+    limit(5.0).await;
+    rig.enable().await;
+    assert_eq!(max_fps(&rig.pipeline(0).await), None, "an older zm-next");
+
+    let plugin = rig.dir.path().join("plugins/decode_detect");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("decode_detect.schema.json"),
+        r#"{"properties":{"max_fps":{"type":"number"}}}"#,
+    )
+    .unwrap();
+    limit(7.5).await;
+    assert_eq!(max_fps(&rig.pipeline(1).await), Some(json!(7.5)));
+    limit(0.0).await;
+    assert_eq!(max_fps(&rig.pipeline(2).await), None, "no limit");
+    rig.finish().await;
+}
+
 /// The socket of a worker that has the `trigger` command. It keeps what it is
 /// told and answers as zm-next does: a state_changed event when the state moves,
 /// and the latest one again to each new client.
@@ -655,6 +693,7 @@ impl FakeSocket {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn the_status_row_follows_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
     use sea_orm::{ConnectionTrait, Statement};
     let rig = Rig::new("worker_status", |_| {}).await;
     rig.write_status().await;
@@ -747,6 +786,7 @@ async fn the_status_row_follows_the_worker() {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn the_workers_alarm_state_reaches_clients() {
+    let _rows = STATUS_ROWS.lock().await;
     let rig = Rig::new("worker_alarm", |_| {}).await;
     rig.enable().await;
     rig.pipeline(0).await;
@@ -791,6 +831,7 @@ async fn the_workers_alarm_state_reaches_clients() {
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn alarm_orders_go_to_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
     let rig = Rig::new("worker_trigger", |_| {}).await;
     rig.enable().await;
     rig.pipeline(0).await;

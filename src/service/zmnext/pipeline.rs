@@ -875,6 +875,32 @@ pub fn inject_shared_inference(doc: &mut Value, endpoint: &str, gpu_id: u32) {
     }
 }
 
+/// Have the detector of a generated pipeline check at most `fps` frames a
+/// second, which is ZoneMinder's `AnalysisFPSLimit`.
+pub fn limit_analysis(doc: &mut Value, fps: f64) {
+    let children = doc
+        .pointer_mut("/plugins/0/children")
+        .and_then(Value::as_array_mut);
+    for node in children.into_iter().flatten() {
+        if node["kind"] == "decode_detect" {
+            node["cfg"]["max_fps"] = json!(fps);
+        }
+    }
+}
+
+/// Whether the zm-next `worker` is installed with a `kind` plugin that has the
+/// setting `key`. A worker refuses a pipeline with a key it doesn't know.
+pub fn plugin_has_setting(worker: &Path, kind: &str, key: &str) -> bool {
+    let schema = worker
+        .with_file_name("plugins")
+        .join(kind)
+        .join(format!("{kind}.schema.json"));
+    std::fs::read(schema)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .is_some_and(|schema| schema["properties"].get(key).is_some())
+}
+
 /// Whether [`inject_shared_inference`] gave this serialized pipeline a detector
 /// on `zm-infer`. A stored graph can't hold the key itself.
 pub fn uses_shared_inference(payload: &[u8]) -> bool {
