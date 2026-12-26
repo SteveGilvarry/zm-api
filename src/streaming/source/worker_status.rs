@@ -19,8 +19,8 @@ use utoipa::ToSchema;
 
 use super::protocol::{
     MonitorEvent, WorkerHello, EVENT_CAPTURE_FAILED, EVENT_CAPTURE_RESUMED,
-    EVENT_CONNECTION_FAILED, EVENT_CONNECTION_RESTORED, EVENT_STREAM_AUTH_FAILED,
-    EVENT_WORKER_DEGRADED, EVENT_WORKER_STATE,
+    EVENT_CONNECTION_FAILED, EVENT_CONNECTION_RESTORED, EVENT_STATE_CHANGED,
+    EVENT_STREAM_AUTH_FAILED, EVENT_WORKER_DEGRADED, EVENT_WORKER_STATE,
 };
 
 /// Health of one capture stream.
@@ -48,6 +48,42 @@ pub struct StreamHealth {
     pub since_ms: i64,
 }
 
+/// The worker's id for the camera's main stream, the one it records.
+const PRIMARY_STREAM: u32 = 0;
+
+/// The alarm state a worker reports, in the names zmc's has here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerAlarm {
+    /// `idle`, `prealarm`, `alarm` or `alert`.
+    pub state: &'static str,
+    pub score: u32,
+}
+
+impl WorkerAlarm {
+    const IDLE: Self = Self {
+        state: "idle",
+        score: 0,
+    };
+
+    /// From a state_changed event. `None` for a state ZoneMinder doesn't have.
+    fn from_event(ev: &MonitorEvent) -> Option<Self> {
+        // ZoneMinder's Monitor::State.
+        let state = match ev.state_id? {
+            1 => "idle",
+            2 => "prealarm",
+            3 => "alarm",
+            4 => "alert",
+            _ => return None,
+        };
+        let score = ev
+            .detail_object()
+            .and_then(|d| d.get("score")?.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        Some(Self { state, score })
+    }
+}
+
 /// What zm-api knows about a worker right now.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, ToSchema)]
 pub struct WorkerStatus {
@@ -71,6 +107,10 @@ pub struct WorkerStatus {
     pub streams: BTreeMap<u32, StreamHealth>,
     /// Component → effect, for each dependency the worker reports as down.
     pub degraded: BTreeMap<String, String>,
+    /// The last alarm state it reported on this connection. Read it with
+    /// [`Self::alarm`].
+    #[serde(skip)]
+    last_alarm: Option<WorkerAlarm>,
 }
 
 /// One change, as sent to SSE subscribers.
@@ -96,9 +136,14 @@ fn str_field(d: &Map<String, Value>, k: &str) -> Option<String> {
 }
 
 impl WorkerStatus {
-    /// Record a hello from a fresh connection. Streams and degradations are
-    /// kept: the worker replays its status on connect.
+    /// Record a hello from a fresh connection. What the last connection said
+    /// is dropped: this may be a new worker, which reports a stream only once
+    /// something goes wrong with it. One that was running all along replays
+    /// its latest status next.
     pub fn apply_hello(&mut self, monitor_id: u32, hello: &WorkerHello) -> StatusChange {
+        self.streams.clear();
+        self.degraded.clear();
+        self.last_alarm = None;
         if !hello.state.is_empty() {
             self.state = Some(hello.state.clone());
         }
@@ -120,6 +165,11 @@ impl WorkerStatus {
 
     /// Fold a status EVENT in. `None` for codes that aren't status.
     pub fn apply(&mut self, monitor_id: u32, ev: &MonitorEvent) -> Option<StatusChange> {
+        if ev.code == EVENT_STATE_CHANGED {
+            // Told to clients by the event stream, with every other monitor's.
+            self.last_alarm = WorkerAlarm::from_event(ev);
+            return None;
+        }
         let kind = match ev.code {
             EVENT_WORKER_STATE => "worker_state",
             EVENT_STREAM_AUTH_FAILED => "stream_auth_failed",
@@ -193,6 +243,28 @@ impl WorkerStatus {
             detail: Value::Object(detail),
             at_ms: at,
         })
+    }
+
+    /// The worker has a pipeline and is connected.
+    fn has_pipeline(&self) -> bool {
+        matches!(self.state.as_deref(), Some("running" | "configuring"))
+    }
+
+    /// The monitor's alarm state, or `None` while there is no worker to ask. A
+    /// worker says nothing until the state first changes, so silence is idle.
+    pub fn alarm(&self) -> Option<WorkerAlarm> {
+        self.has_pipeline()
+            .then(|| self.last_alarm.unwrap_or(WorkerAlarm::IDLE))
+    }
+
+    /// Whether the camera's main stream is being captured. A worker reports a
+    /// stream only when it fails and when it recovers, so silence is good news.
+    pub fn is_capturing(&self) -> bool {
+        self.has_pipeline()
+            && self
+                .streams
+                .get(&PRIMARY_STREAM)
+                .is_none_or(|s| s.state == StreamState::Streaming)
     }
 
     /// The connection closed: the worker state is unknown until the next hello.
@@ -374,5 +446,76 @@ mod tests {
         assert_eq!(s.state, None);
         assert!(!s.control_peer);
         assert!(s.streams.contains_key(&0));
+    }
+
+    fn running() -> WorkerStatus {
+        let mut s = WorkerStatus::default();
+        s.apply_hello(1, &parse_worker_hello(br#"{"state":"running"}"#).unwrap());
+        s
+    }
+
+    fn state_changed(id: u32, detail: Value) -> MonitorEvent {
+        MonitorEvent {
+            state_id: Some(id),
+            ..detail_event(EVENT_STATE_CHANGED, detail)
+        }
+    }
+
+    #[test]
+    fn a_worker_is_idle_until_it_says_otherwise() {
+        assert_eq!(WorkerStatus::default().alarm(), None, "no worker");
+        let mut s = running();
+        assert_eq!(s.alarm(), Some(WorkerAlarm::IDLE));
+
+        // The values of zm-next's `publishAlarm`.
+        let change = s.apply(
+            1,
+            &state_changed(
+                3,
+                json!({"type": "state_changed", "state": "ALARM", "state_id": 3,
+                       "prev_state_id": 1, "cause": "Object:person", "score": 87,
+                       "forced": false}),
+            ),
+        );
+        assert_eq!(change, None, "the event stream tells clients, not this");
+        let alarm = s.alarm().unwrap();
+        assert_eq!((alarm.state, alarm.score), ("alarm", 87));
+        s.apply(1, &state_changed(4, json!({"score": 0})));
+        assert_eq!(s.alarm().unwrap().state, "alert");
+
+        s.apply_disconnect(1);
+        assert_eq!(s.alarm(), None);
+        // A new worker starts from idle.
+        s.apply_hello(1, &parse_worker_hello(br#"{"state":"running"}"#).unwrap());
+        assert_eq!(s.alarm(), Some(WorkerAlarm::IDLE));
+        s.apply(
+            1,
+            &detail_event(EVENT_WORKER_STATE, json!({"state": "failed"})),
+        );
+        assert_eq!(s.alarm(), None);
+    }
+
+    /// A worker restarted after a camera fault connects cleanly and says
+    /// nothing about it; the old fault must not stay.
+    #[test]
+    fn a_new_workers_hello_drops_the_old_ones_faults() {
+        let mut s = running();
+        assert!(s.is_capturing());
+        s.apply(
+            1,
+            &message_event(EVENT_CAPTURE_FAILED, json!({"stream_id": 0})),
+        );
+        assert!(!s.is_capturing());
+        s.apply_disconnect(1);
+        assert!(!s.is_capturing());
+        s.apply_hello(1, &parse_worker_hello(br#"{"state":"running"}"#).unwrap());
+        assert!(s.streams.is_empty());
+        assert!(s.is_capturing());
+        // Another stream's trouble is not the main one's.
+        s.apply(
+            1,
+            &message_event(EVENT_CAPTURE_FAILED, json!({"stream_id": 1})),
+        );
+        assert!(s.is_capturing());
     }
 }

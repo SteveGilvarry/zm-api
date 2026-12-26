@@ -74,6 +74,24 @@ where
     Ok(ids)
 }
 
+/// Of the monitors in `ids`, the ones not deleted, each with its `ServerId`.
+pub async fn servers_of<C>(conn: &C, ids: &[u32]) -> AppResult<Vec<(u32, Option<u32>)>>
+where
+    C: ConnectionTrait,
+{
+    use entity::monitors::Column;
+    use sea_orm::QuerySelect;
+    Ok(entity::monitors::Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .column(Column::ServerId)
+        .filter(Column::Id.is_in(ids.iter().copied()))
+        .filter(Column::Deleted.eq(0))
+        .into_tuple()
+        .all(conn)
+        .await?)
+}
+
 /// Find all monitors visible to the caller.
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn find_all<C>(

@@ -158,6 +158,23 @@ pub async fn delete(state: &AppState, monitor_id: u32, scope: &MonitorScope) -> 
     Ok(())
 }
 
+/// Whether zm-next captures this monitor here. The monitor's switch stays on
+/// after a hand-back to ZoneMinder's own daemons, which start zmc whatever it
+/// says, so the switch alone doesn't tell.
+pub async fn runs_here(state: &AppState, monitor_id: u32) -> bool {
+    state.config.zmnext.enabled
+        && state.daemon_manager.is_some()
+        && repo::zmnext_monitor::is_enabled(state.db(), monitor_id).await
+}
+
+/// The monitors [`runs_here`] is true of, some of which another server may run.
+pub async fn all_run_here(state: &AppState) -> AppResult<Vec<u32>> {
+    if !state.config.zmnext.enabled || state.daemon_manager.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(repo::zmnext_monitor::enabled_ids(state.db()).await?)
+}
+
 /// Whether this server can run a monitor on zm-next, or why it can't.
 pub fn available(state: &AppState) -> Result<(), String> {
     let Some(mgr) = state

@@ -1294,6 +1294,40 @@ fn alarm_text(text: Option<&str>) -> String {
     }
 }
 
+fn invalid_alarm_action(action: &str) -> AppError {
+    AppError::BadRequestError(format!(
+        "Invalid alarm action: {action}. Valid actions: on, off, cancel, status, \
+         disable_alarms, enable_alarms"
+    ))
+}
+
+/// [`control_alarm`] for a monitor zm-next captures. The worker records the
+/// cause; it has nowhere to put the text.
+async fn control_zmnext_alarm(
+    state: &AppState,
+    id: u32,
+    req: &AlarmControlRequest,
+) -> AppResult<()> {
+    use super::zmnext::alarm::{self, Order};
+    let order = match req.action.as_str() {
+        "on" => Order::Force {
+            cause: alarm_cause(req.cause.as_deref()),
+            score: req.score.unwrap_or(100),
+        },
+        "off" | "cancel" | "enable_alarms" => Order::Cancel,
+        "disable_alarms" => Order::Disable,
+        "status" => {
+            let alarm = alarm::current(state, id);
+            info!("Monitor {id} alarm status: {alarm:?}");
+            return Ok(());
+        }
+        other => return Err(invalid_alarm_action(other)),
+    };
+    alarm::send(state, id, order.clone()).await?;
+    info!("Monitor {id}'s zm-next worker took the alarm order {order:?}");
+    Ok(())
+}
+
 pub async fn control_alarm(
     state: &AppState,
     id: u32,
@@ -1315,8 +1349,10 @@ pub async fn control_alarm(
             })
         })?;
 
-    // Handle the alarm action via shared memory
+    let on_zmnext = super::monitor_pipeline::runs_here(state, id).await;
+    // Handle the alarm action via shared memory, or the zm-next worker
     match req.action.as_str() {
+        _ if on_zmnext => control_zmnext_alarm(state, id, &req).await?,
         "on" => {
             // Trigger alarm via shared memory
             let score = req.score.unwrap_or(100);
@@ -1413,13 +1449,7 @@ pub async fn control_alarm(
                 }
             }
         }
-        _ => {
-            return Err(AppError::BadRequestError(format!(
-                "Invalid alarm action: {}. Valid actions: on, off, cancel, status, \
-                 disable_alarms, enable_alarms",
-                req.action
-            )));
-        }
+        _ => return Err(invalid_alarm_action(&req.action)),
     }
 
     // Return the current monitor state from DB
