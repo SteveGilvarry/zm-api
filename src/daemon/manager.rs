@@ -2310,22 +2310,19 @@ impl DaemonManager {
         let events_root = self.zmnext_events_root(monitor).await;
         let mode = pipeline::StoreMode::from_monitor(&monitor.recording, &monitor.analysing);
 
-        // Strip any credentials embedded in Path; prefer the dedicated User/Pass
-        // columns when set, else fall back to the userinfo parsed from Path.
-        let raw_path = monitor.path.clone().unwrap_or_default();
-        let (clean_url, embedded) = pipeline::split_url_credentials(&raw_path);
-        let username = monitor
-            .user
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| embedded.as_ref().map(|(u, _)| u.clone()))
-            .unwrap_or_default();
-        let password = monitor
-            .pass
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| embedded.as_ref().map(|(_, p)| p.clone()))
-            .unwrap_or_default();
+        // Strip any credentials embedded in a path; prefer the dedicated User/Pass
+        // columns when set, else fall back to the userinfo parsed from the path.
+        let login = |path: &str| {
+            let (url, embedded) = pipeline::split_url_credentials(path);
+            let (user, pass) = embedded.unwrap_or_default();
+            let column = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+            (
+                url,
+                column(&monitor.user).unwrap_or(user),
+                column(&monitor.pass).unwrap_or(pass),
+            )
+        };
+        let (clean_url, username, password) = login(monitor.path.as_deref().unwrap_or_default());
 
         let analysis = pipeline::Analysis::from_monitor(
             &monitor.analysing,
@@ -2357,6 +2354,8 @@ impl DaemonManager {
                 .flatten(),
             None => None,
         };
+        // Whether the monitor runs its own graph, not the default.
+        let mut own_graph = false;
         let mut value = match stored {
             Some(row) => {
                 match serde_json::from_str::<serde_json::Value>(&row.graph_json).map(|mut graph| {
@@ -2372,7 +2371,7 @@ impl DaemonManager {
                         {
                             Ok((graph, map)) => {
                                 graph_secrets = map;
-                                pipeline::compose_pipeline(
+                                let composed = pipeline::compose_pipeline(
                                     monitor_id,
                                     &clean_url,
                                     &username,
@@ -2382,8 +2381,9 @@ impl DaemonManager {
                                     &rt.config.pipeline,
                                     mode,
                                     &events_root,
-                                )
-                                .unwrap_or_else(default)
+                                );
+                                own_graph = composed.is_some();
+                                composed.unwrap_or_else(default)
                             }
                             Err(e) => {
                                 error!(
@@ -2413,6 +2413,22 @@ impl DaemonManager {
             }
             None => default(),
         };
+
+        // Only RTSP: the capture plugin opens nothing else.
+        let second = monitor.second_path.as_deref().unwrap_or_default().trim();
+        let scheme = second.split("://").next().unwrap_or_default();
+        if ["rtsp", "rtsps"].contains(&scheme.to_ascii_lowercase().as_str()) {
+            let (url, username, password) = login(second);
+            if url != clean_url && pipeline::wants_sub_stream(&value, own_graph) {
+                pipeline::add_sub_stream(
+                    &mut value,
+                    &url,
+                    &username,
+                    &password,
+                    &rt.config.pipeline.rtsp_transport,
+                );
+            }
+        }
 
         // The synopsis stages need the decoded frame size and a plate directory,
         // which only the monitor row knows (#128).

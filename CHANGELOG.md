@@ -38,6 +38,13 @@ changes nothing.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- zm-next looks for objects in a camera's sub stream when the monitor has a
+  `SecondPath`, and still records the main one. It opens a second connection to
+  the camera, and some cameras allow only a few. Monitors with privacy zones,
+  motion synopsis or a saved pipeline stay on the main stream. A saved pipeline
+  can choose the sub stream with `"stream_filter": [1]` on its detector.
+  This needs zm-next from 26 December 2026 (commit `d30006d`) or later. An older
+  one detects on whichever stream connects first.
 - `GET /api/v3/monitors/{id}/pipeline` answers for a monitor with no saved
   pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
