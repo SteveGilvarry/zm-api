@@ -875,6 +875,13 @@ pub fn inject_shared_inference(doc: &mut Value, endpoint: &str, gpu_id: u32) {
     }
 }
 
+/// Whether [`inject_shared_inference`] gave this serialized pipeline a detector
+/// on `zm-infer`. A stored graph can't hold the key itself.
+pub fn uses_shared_inference(payload: &[u8]) -> bool {
+    const KEY: &[u8] = b"\"infer_endpoint\"";
+    payload.windows(KEY.len()).any(|w| w == KEY)
+}
+
 /// Turn detection [`ZoneSpec`]s into `decode_detect`'s zone JSON, excluding `Privacy`
 /// zones (those drive `privacy_mask`, see [`privacy_regions`]) and dropping zones
 /// whose polygon fails to parse.

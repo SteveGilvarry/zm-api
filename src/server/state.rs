@@ -111,6 +111,23 @@ impl AppState {
             worker.display(),
             if installed { "found" } else { "not found" }
         );
+        if config.zmnext.enabled {
+            let infer = config.daemon.resolve_infer_binary(&worker);
+            let installed = infer.is_file();
+            let hw = config.zmnext.pipeline.detect_hw.clone();
+            let share = &mut config.zmnext.share_inference;
+            let gpu = share.gpu_id;
+            share.resolve(&hw, installed, || {
+                crate::configure::zmnext::nvidia_gpu_works(gpu)
+            });
+            tracing::info!(
+                "zm-next shared inference {} (enabled = {:?}, {} {})",
+                if share.enabled { "on" } else { "off" },
+                share.setting,
+                infer.display(),
+                if installed { "found" } else { "not found" }
+            );
+        }
 
         // Apply zm-api-owned migrations (additive, IF NOT EXISTS; only our own
         // tables — never ZoneMinder's). Non-fatal: a failure degrades the owned
@@ -320,6 +337,13 @@ impl AppState {
                     source_router.clone(),
                 )
                 .spawn();
+                if config.zmnext.share_inference.falls_back() {
+                    crate::service::zmnext::shared_inference::Watch::new(
+                        manager.clone(),
+                        source_router.clone(),
+                    )
+                    .spawn();
+                }
             }
             Some(manager)
         } else {
