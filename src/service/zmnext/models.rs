@@ -84,7 +84,7 @@ impl Models {
         ))
     }
 
-    fn new(cfg: &PipelineConfig, registered: Vec<(String, String)>) -> Self {
+    pub(super) fn new(cfg: &PipelineConfig, registered: Vec<(String, String)>) -> Self {
         Self {
             default: cfg.model_path.clone(),
             dir: cfg.models_dir(),
@@ -137,8 +137,52 @@ impl Models {
         })
     }
 
-    fn file(&self, name: &str) -> Result<String, String> {
+    /// What the configured model goes by: its name in the registry, or else its
+    /// file's name.
+    pub fn default_name(&self) -> String {
+        let real = self.default.canonicalize().ok();
+        self.registered
+            .iter()
+            .find(|(_, path)| {
+                Path::new(path) == self.default
+                    || real.is_some() && installed(&self.dir, path).ok().map(PathBuf::from) == real
+            })
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| {
+                let file = self.default.file_name().unwrap_or_default();
+                file.to_string_lossy().into_owned()
+            })
+    }
+
+    /// The configured model's file.
+    pub fn default_file(&self) -> &Path {
+        &self.default
+    }
+
+    /// The models that can be used, by name, with their files: the registered
+    /// ones whose file is good, and the configured one.
+    pub fn usable(&self) -> Vec<(String, PathBuf)> {
+        let mut out: Vec<(String, PathBuf)> = self
+            .registered
+            .iter()
+            .filter_map(|(name, path)| {
+                Some((name.clone(), installed(&self.dir, path).ok()?.into()))
+            })
+            .collect();
+        let default = self.default_name();
+        if self.default.is_file() && !out.iter().any(|(name, _)| *name == default) {
+            out.push((default, self.default.clone()));
+        }
+        out
+    }
+
+    /// The file of the model called `name`, or why it can't be used. The reason
+    /// is for whoever chose it, so it doesn't mention the path.
+    pub fn file(&self, name: &str) -> Result<String, String> {
         let Some((_, path)) = self.registered.iter().find(|(n, _)| n == name) else {
+            if name == self.default_name() {
+                return Ok(self.default.to_string_lossy().into_owned());
+            }
             let names: Vec<&str> = self.registered.iter().map(|(n, _)| n.as_str()).collect();
             return Err(if names.is_empty() {
                 format!("there is no model `{name}`: no enabled model is registered")
@@ -327,6 +371,30 @@ mod tests {
         );
         // It is an object detector, no use to the others.
         assert!(g["plugins"][1]["cfg"].get("model_path").is_none());
+    }
+
+    #[test]
+    fn the_configured_model_has_a_name_too() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["default.onnx", "pose.onnx"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let names = |m: &Models| -> Vec<String> { m.usable().into_iter().map(|u| u.0).collect() };
+
+        let m = models(dir.path(), &[("pose", "pose.onnx"), ("gone", "gone.onnx")]);
+        assert_eq!(m.default_name(), "default.onnx");
+        assert_eq!(names(&m), ["pose", "default.onnx"]);
+        assert_eq!(
+            m.file("default.onnx").unwrap(),
+            dir.path().join("default.onnx").to_str().unwrap()
+        );
+        let m = models(dir.path(), &[("yolo", "default.onnx")]);
+        assert_eq!(m.default_name(), "yolo");
+        assert_eq!(names(&m), ["yolo"]);
+        assert!(
+            m.file("default.onnx").is_err(),
+            "it goes by its registered name"
+        );
     }
 
     #[test]

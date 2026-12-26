@@ -47,6 +47,17 @@ Otherwise the monitor runs the default pipeline until the model is registered.
   0.00. They need zm-next from 26 December 2026 (commit `7b528e2`) or later.
 - `at` on monitor actions: the time a scheduled action runs, as an hour, a minute
   and days of the week, instead of a cron spec in `schedule`.
+- **Detector settings for each monitor zm-next captures**, without storing a whole
+  pipeline: `GET`, `PUT` and `DELETE /api/v3/monitors/{id}/detection`. They go on
+  top of the server's configuration and the monitor's `AnalysisFPSLimit`, and
+  reach a running worker at once. Settings are checked against the plugin schemas
+  installed with zm-next, so this needs a zm-next that comes with them.
+- `GET /api/v3/zmnext/plugins` lists the plugins a pipeline can be built from,
+  with the schemas of their settings, and `GET /api/v3/zmnext/models` the models a
+  detector can use. Neither needs a worker to be running. Both answer 503 where
+  zm-next isn't installed.
+- A saved pipeline can name the configured model too, by its file's name if it
+  isn't registered.
 - `zmnext.pipeline.models_dir`, the directory a pipeline's models have to be in.
   It defaults to the one `model_path` is in.
 

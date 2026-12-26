@@ -501,6 +501,20 @@ fn known_cfg_key(kind: &str, key: &str) -> bool {
         .any(|(k, keys)| *k == kind && keys.contains(&key))
 }
 
+/// Whether a stored graph may use the plugin `kind`.
+pub fn may_use(kind: &str) -> bool {
+    KNOWN_KINDS.contains(&kind)
+}
+
+/// Whether a stored graph may give a `kind` node the setting `key`.
+pub fn may_set(kind: &str, key: &str) -> bool {
+    super::secrets::is_secret_key(kind, key)
+        || DECLARED_CFG_KEYS.contains(&(kind, key))
+        || known_cfg_key(kind, key)
+            && !SERVER_PATH_KEYS.contains(&(kind, key))
+            && !FORBIDDEN_CFG_KEYS.contains(&key)
+}
+
 /// Validate a stored processing-graph document. Returns a human-readable reason
 /// on the first problem found.
 pub fn validate_graph(doc: &Value) -> Result<(), String> {

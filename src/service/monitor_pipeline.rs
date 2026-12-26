@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
-use crate::service::zmnext::{graph, models::Models, pipeline};
+use crate::service::zmnext::{graph, installed, models::Models, pipeline};
 
 /// Fetch a monitor's processing graph: the stored one, or the one made from its
 /// settings. 404 if the monitor is unknown or the caller may not see it.
@@ -72,7 +72,7 @@ async fn stored_response(
     Ok(response)
 }
 
-async fn models(state: &AppState) -> AppResult<Models> {
+pub(super) async fn models(state: &AppState) -> AppResult<Models> {
     Models::load(state.db(), &state.config.zmnext.pipeline).await
 }
 
@@ -385,7 +385,7 @@ pub async fn validate(
     })
 }
 
-fn invalid_pipeline(
+pub(super) fn invalid_pipeline(
     message: &str,
     errors: Vec<crate::service::zmnext::control::PathError>,
 ) -> AppError {
@@ -408,13 +408,30 @@ async fn control_hello(
         .filter(|h| h.protocol.control >= 1 && h.control_peer)
 }
 
-/// The worker's plugin schemas and where they came from, or `None` when the
-/// worker doesn't offer them (no hello, older zm-next, zmc).
+/// The plugin schemas installed beside the worker, for a monitor whose worker
+/// isn't there to ask.
+fn installed_schemas(
+    state: &AppState,
+) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
+    let (worker, _) = state.daemon_manager.as_ref()?.zmcore_installed()?;
+    let schemas = installed::schemas(&worker);
+    let source = match installed::version(&worker) {
+        Some(version) => format!("zm-next {version} schemas"),
+        None => "installed zm-next schemas".to_string(),
+    };
+    (!schemas.is_empty()).then_some((schemas, source))
+}
+
+/// The worker's plugin schemas and where they came from: the worker itself, or
+/// else the files it was installed with. `None` when neither has them (zmc, or
+/// an older zm-next).
 async fn worker_schemas(
     state: &AppState,
     monitor_id: u32,
 ) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
-    let hello = control_hello(state, monitor_id).await?;
+    let Some(hello) = control_hello(state, monitor_id).await else {
+        return installed_schemas(state);
+    };
     let router = state.source_router.as_ref()?;
     match crate::service::zmnext::control::fetch_schemas(
         router,
@@ -431,13 +448,13 @@ async fn worker_schemas(
         )),
         Err(e) => {
             tracing::warn!("monitor {monitor_id}: couldn't fetch plugin schemas: {e}");
-            None
+            installed_schemas(state)
         }
     }
 }
 
 /// How a graph change reached the worker.
-enum WorkerApply {
+pub(super) enum WorkerApply {
     /// Applied in place with `configure`.
     Configured,
     /// Restarted, or picked up at its next start.
@@ -448,7 +465,7 @@ enum WorkerApply {
 
 /// Apply the stored graph to the monitor's worker: `configure` when its hello
 /// says it can take one, otherwise a restart as before.
-async fn apply_to_worker(state: &AppState, monitor_id: u32) -> WorkerApply {
+pub(super) async fn apply_to_worker(state: &AppState, monitor_id: u32) -> WorkerApply {
     use crate::service::zmnext::control::{configure_command, configure_errors};
     use crate::streaming::source::command::CommandError;
 
@@ -530,7 +547,7 @@ async fn apply_or_log(state: &AppState, monitor_id: u32) {
 /// Best-effort: restart the monitor's worker so a graph change is applied now.
 /// Never fails the request — the change is already persisted and applies on the
 /// next (re)start regardless.
-async fn reload_worker(state: &AppState, monitor_id: u32) {
+pub(super) async fn reload_worker(state: &AppState, monitor_id: u32) {
     if let Some(mgr) = &state.daemon_manager {
         match mgr.restart_monitor(monitor_id).await {
             Ok(resp) if !resp.success => tracing::warn!(
