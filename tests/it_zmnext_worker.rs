@@ -161,6 +161,42 @@ fn detector(pipeline: &Value) -> &Value {
     detect
 }
 
+/// Each monitor says which engine runs it, and whether zm-next could: not once
+/// the worker's program is gone, as `POST .../zmnext` would refuse.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn monitors_say_whether_zm_next_can_run_them() {
+    let rig = Rig::new("zmnext_available", |_| {}).await;
+    let path = format!("/monitors/{}", rig.monitor);
+    let zmnext = format!("{path}/zmnext");
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["capture_engine"], "zmc");
+    assert_eq!(body["zmnext_available"], true);
+    let status = rig.send(Method::GET, &zmnext, json!({})).await;
+    assert_eq!(status["available"], true);
+
+    rig.enable().await;
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["capture_engine"], "zm-next");
+    let edited = rig
+        .send(Method::PATCH, &path, json!({"notes": "engine"}))
+        .await;
+    assert_eq!(edited["capture_engine"], "zm-next");
+    assert_eq!(edited["zmnext_available"], true);
+
+    std::fs::remove_file(rig.dir.path().join("zm-core")).unwrap();
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["zmnext_available"], false);
+    let status = rig.send(Method::GET, &zmnext, json!({})).await;
+    assert_eq!(status["available"], false);
+    let refused = rig
+        .app
+        .post_json(&format!("/api/v3{zmnext}"), &superuser_token(), &json!({}))
+        .await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    rig.finish().await;
+}
+
 /// Enabling stores no graph: the monitor runs the pipeline made from its row
 /// and zones, so later changes to those keep applying.
 #[tokio::test]

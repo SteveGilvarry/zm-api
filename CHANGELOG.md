@@ -26,9 +26,16 @@ changes nothing.
 - Reolink cameras that have no RTSP. A monitor's path can be a `neolink://` URL,
   and in takeover mode zm-api runs `zmneolink.pl` when neolink is installed.
   This has not been tried with a real camera.
+- `capture_engine` on monitors says whether zmc or zm-next captures each one, and
+  `zmnext_available` whether it can be switched to zm-next. A client can offer
+  zm-next without asking about each monitor. `zmnext_available` is left out for a
+  monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
+  says there.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- `GET /api/v3/monitors/{id}/pipeline` answers for a monitor with no saved
+  pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ## [3.0.0-alpha.2]
 

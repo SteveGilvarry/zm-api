@@ -12334,7 +12334,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The monitor's stored processing graph",
+            "description": "The monitor's processing graph. `stored` is false when it has none stored and this is the one made from its settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -12354,7 +12354,7 @@
             }
           },
           "404": {
-            "description": "Monitor or stored pipeline not found",
+            "description": "Monitor not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -24026,6 +24026,14 @@
           }
         }
       },
+      "CaptureEngine": {
+        "type": "string",
+        "description": "The program that captures a monitor.",
+        "enum": [
+          "zmc",
+          "zm-next"
+        ]
+      },
       "Capturing": {
         "type": "string",
         "enum": [
@@ -32292,6 +32300,17 @@
             ],
             "format": "int32"
           },
+          "capture_engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureEngine",
+                "description": "What captures this monitor: zm-next when the monitor is switched to it,\n`[zmnext].enabled` is on and zm-api runs the daemons, otherwise\nZoneMinder's zmc."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capturing": {
             "type": "string"
           },
@@ -32936,6 +32955,13 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "zmnext_available": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `POST /monitors/{id}/zmnext` can switch this monitor to\nzm-next: it is on, installed, and zm-api runs the daemons. Left out for\na monitor another server runs, since this server can't tell; its\n`GET /monitors/{id}/zmnext` is answered by that server and says."
           },
           "zone_count": {
             "type": "integer",
@@ -41441,9 +41467,14 @@
         "required": [
           "monitor_id",
           "use_zmnext",
+          "available",
           "supervised"
         ],
         "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "`POST` on this path can switch the monitor to zm-next: it is on,\ninstalled, and zm-api runs the daemons."
+          },
           "live": {
             "oneOf": [
               {

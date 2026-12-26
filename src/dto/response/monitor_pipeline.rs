@@ -70,6 +70,9 @@ pub struct ZmNextWorkerStatusResponse {
     pub monitor_id: u32,
     /// The monitor is switched to zm-next and `[zmnext].enabled` is on.
     pub use_zmnext: bool,
+    /// `POST` on this path can switch the monitor to zm-next: it is on,
+    /// installed, and zm-api runs the daemons.
+    pub available: bool,
     /// zm-api supervises daemons on this server (not passive mode).
     pub supervised: bool,
     /// The worker's process entry; absent if it was never started.
