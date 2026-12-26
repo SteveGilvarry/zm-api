@@ -85,6 +85,9 @@ pub struct SegmentRef {
     pub duration: f64,
     pub uri: String,
     pub is_independent: bool,
+    /// The source restarted before this segment, so nothing in it follows on
+    /// from the one before.
+    pub discontinuity: bool,
     /// For LL-HLS: partial segments
     pub parts: Vec<PartialSegmentRef>,
 }
@@ -189,7 +192,12 @@ impl MediaPlaylist {
     pub fn trim_to_size(&mut self, max_segments: usize) {
         if self.segments.len() > max_segments {
             let remove_count = self.segments.len() - max_segments;
-            self.segments.drain(0..remove_count);
+            let discontinuities = self
+                .segments
+                .drain(0..remove_count)
+                .filter(|s| s.discontinuity)
+                .count();
+            self.discontinuity_sequence += discontinuities as u64;
             self.media_sequence += remove_count as u64;
         }
     }
@@ -246,6 +254,10 @@ impl MediaPlaylist {
 
         // Segments
         for segment in &self.segments {
+            if segment.discontinuity {
+                writeln!(output, "#EXT-X-DISCONTINUITY").unwrap();
+            }
+
             // LL-HLS partial segments
             for part in &segment.parts {
                 let mut part_info = format!("DURATION={:.3},URI=\"{}\"", part.duration, part.uri);
@@ -386,6 +398,7 @@ mod tests {
             duration: 4.0,
             uri: "segment_00000.m4s".to_string(),
             is_independent: true,
+            discontinuity: false,
             parts: vec![],
         });
 
@@ -394,6 +407,7 @@ mod tests {
             duration: 4.0,
             uri: "segment_00001.m4s".to_string(),
             is_independent: false,
+            discontinuity: false,
             parts: vec![],
         });
 
@@ -420,6 +434,7 @@ mod tests {
             duration: 4.0,
             uri: "segment_00000.m4s".to_string(),
             is_independent: true,
+            discontinuity: false,
             parts: vec![
                 PartialSegmentRef {
                     duration: 0.3,
@@ -452,6 +467,7 @@ mod tests {
                 duration: 4.0,
                 uri: format!("segment_{:05}.m4s", i),
                 is_independent: i == 0,
+                discontinuity: false,
                 parts: vec![],
             });
         }
@@ -509,6 +525,7 @@ mod tests {
             duration: 4.0,
             uri: "segment_00000.m4s".to_string(),
             is_independent: true,
+            discontinuity: false,
             parts: vec![],
         });
 
@@ -517,6 +534,7 @@ mod tests {
             duration: 4.0,
             uri: "segment_00001.m4s".to_string(),
             is_independent: true,
+            discontinuity: false,
             parts: vec![],
         });
 
@@ -550,5 +568,32 @@ mod tests {
         let content = master.generate();
         assert!(content.contains("avc1.4d001f"));
         assert!(!content.contains("avc1.42e01e"));
+    }
+
+    #[test]
+    fn a_discontinuity_is_marked_and_counted_once_it_leaves() {
+        let mut playlist = MediaPlaylist::new(2);
+        for sequence in 0..4 {
+            playlist.add_segment(SegmentRef {
+                sequence,
+                duration: 2.0,
+                uri: format!("segment_{sequence}.m4s"),
+                is_independent: true,
+                discontinuity: sequence == 2,
+                parts: vec![],
+            });
+        }
+        let content = playlist.generate();
+        assert!(content.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nsegment_2.m4s\n"));
+        assert_eq!(content.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+
+        // Still listed, so not counted yet.
+        playlist.trim_to_size(2);
+        assert!(!playlist.generate().contains("DISCONTINUITY-SEQUENCE"));
+
+        playlist.trim_to_size(1);
+        let content = playlist.generate();
+        assert!(content.contains("#EXT-X-DISCONTINUITY-SEQUENCE:1\n"));
+        assert!(!content.contains("#EXT-X-DISCONTINUITY\n"));
     }
 }

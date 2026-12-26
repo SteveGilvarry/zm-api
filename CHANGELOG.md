@@ -59,6 +59,10 @@ changes nothing.
   pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ### Fixed
+- A live HLS view carries on when the monitor's capture process restarts. The
+  picture used to stop until the new process had run for as long as the old one
+  had when the viewer joined. Saving a monitor's settings is enough to restart
+  the process.
 - `zm-api --openapi`, the published API reference and the `openapi.json` attached
   to releases left out the ONVIF discovery routes
   (`/api/v3/discovery/probe`, `inspect` and `onboard`). The server's own
