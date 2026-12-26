@@ -55,8 +55,7 @@ fn handle_cli_args() -> bool {
         // Lets the spec be diffed between releases, attached to a release, and
         // fed to a client generator without standing a server up.
         Some("--openapi") => {
-            use utoipa::OpenApi;
-            match zm_api::handlers::openapi::ApiDoc::openapi().to_pretty_json() {
+            match zm_api::routes::served_openapi().to_pretty_json() {
                 Ok(json) => println!("{json}"),
                 Err(e) => {
                     eprintln!("zm-api: could not serialise the OpenAPI spec: {e}");

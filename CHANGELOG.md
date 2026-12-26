@@ -49,6 +49,10 @@ changes nothing.
   pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ### Fixed
+- `zm-api --openapi`, the published API reference and the `openapi.json` attached
+  to releases left out the ONVIF discovery routes
+  (`/api/v3/discovery/probe`, `inspect` and `onboard`). The server's own
+  document had them.
 - ZoneMinder's console shows monitors zm-next captures as running. zm-api writes
   their `Monitor_Status` rows, as zmc does for its own. Without one, the
   maintenance audit could close or delete a long zm-next recording while it was
