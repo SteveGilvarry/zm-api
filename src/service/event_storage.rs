@@ -153,27 +153,58 @@ pub(crate) fn build_event_directory_path(
     }
 }
 
+/// The path of the storage area that holds a second copy of the event, when it
+/// has one and that area's `DoDelete` allows removing it.
+pub(crate) async fn deletable_secondary(
+    db: &sea_orm::DatabaseConnection,
+    event: &EventModel,
+) -> Result<Option<String>, sea_orm::DbErr> {
+    use sea_orm::EntityTrait;
+    let Some(id) = event.secondary_storage_id.filter(|id| *id != 0) else {
+        return Ok(None);
+    };
+    let row = crate::entity::storage::Entity::find_by_id(id)
+        .one(db)
+        .await?;
+    Ok(row
+        .filter(|s| s.do_delete != 0 && !crate::util::path::contains_traversal(&s.path))
+        .map(|s| s.path))
+}
+
+/// The storage roots the event's media is to be removed from. Look them up
+/// before deleting its rows: after that, a failed lookup would leave files
+/// that nothing refers to.
+pub(crate) async fn deletable_roots(
+    state: &AppState,
+    event: &EventModel,
+) -> AppResult<Vec<String>> {
+    let (primary, do_delete) = resolve_event_storage(state, event).await?;
+    // ZoneMinder keeps the files on a storage whose DoDelete is off (#108).
+    if !do_delete {
+        debug!("Event {}: media kept (Storage.DoDelete is off)", event.id);
+    }
+    let secondary = deletable_secondary(state.db(), event).await?;
+    Ok(do_delete
+        .then_some(primary)
+        .into_iter()
+        .chain(secondary)
+        .collect())
+}
+
 /// Remove an event's on-disk media (its leaf directory, plus the `.{id}`
-/// lookup symlink that the Deep scheme leaves beside the monitor directory).
+/// lookup symlink that the Deep scheme leaves beside the monitor directory)
+/// from each of `roots`, which [`deletable_roots`] gives.
 ///
 /// Best-effort: a filesystem failure is logged but does not fail the caller —
 /// the database row is the authoritative record of an event's existence, so a
 /// rare orphaned directory is preferable to a delete that reports failure
 /// after the row is already gone. An already-absent directory is not an error.
-pub(crate) async fn delete_event_media(state: &AppState, event: &EventModel) -> AppResult<()> {
-    let (storage_path, do_delete) = resolve_event_storage(state, event).await?;
-    // ZoneMinder keeps the files on a storage whose DoDelete is off (#108).
-    if !do_delete {
-        debug!(
-            "Event {} rows removed; media kept (Storage.DoDelete is off)",
-            event.id
-        );
-        return Ok(());
+pub(crate) async fn delete_event_media(roots: &[String], event: &EventModel) {
+    for root in roots {
+        // Best-effort for the interactive path: the rows are gone either way
+        // and the filesystem audit reclaims a leftover directory.
+        let _ = remove_event_dir(root, event).await;
     }
-    // Best-effort for the interactive path: the rows are gone either way and
-    // the filesystem audit reclaims a leftover directory.
-    let _ = remove_event_dir(&storage_path, event).await;
-    Ok(())
 }
 
 /// Whether `dir` holds this event's own media (or nothing at all). A Deep
@@ -502,7 +533,8 @@ mod tests {
         let state = AppState::for_test_with_db(db);
 
         let event = mk_event(event_id, monitor_id, Some(1), Scheme::Shallow);
-        delete_event_media(&state, &event).await.unwrap();
+        let roots = deletable_roots(&state, &event).await.unwrap();
+        delete_event_media(&roots, &event).await;
 
         assert!(
             !event_dir.exists(),
@@ -587,8 +619,7 @@ mod tests {
 
         // Nothing created on disk; the resolved directory does not exist.
         let event = mk_event(7, 1, Some(1), Scheme::Shallow);
-        delete_event_media(&state, &event)
-            .await
-            .expect("absent media directory must not be an error");
+        let roots = deletable_roots(&state, &event).await.unwrap();
+        delete_event_media(&roots, &event).await;
     }
 }

@@ -11,7 +11,9 @@
 //! `store_filesystem` + `store_event` into one mode-switched plugin); it hangs
 //! off `capture` — not under `decode_detect` — so it records the captured main
 //! stream rather than the detector's substream (triggers reach it over
-//! zm-next's process-global event bus regardless of tree position).
+//! zm-next's process-global event bus regardless of tree position). A monitor
+//! with a `SecondPath` has that captured too, to detect on
+//! ([`wants_sub_stream`]).
 //!
 //! The Monitor's `Path` column may hold a full RTSP URL with credentials
 //! embedded. [`split_url_credentials`] strips any userinfo so the worker
@@ -641,22 +643,92 @@ fn build_capture_node(
     rtsp_transport: &str,
     children: Vec<Value>,
 ) -> Value {
-    let mut stream = json!({
-        "stream_id": 0,
-        "url": source_url,
-        "transport": rtsp_transport,
-        "max_retry_attempts": -1,
-    });
-    if !username.is_empty() {
-        stream["username"] = json!(username);
-        stream["password"] = json!(password);
-    }
+    let stream = stream_json(MAIN_STREAM, source_url, username, password, rtsp_transport);
     json!({
         "id": "capture",
         "kind": "capture_rtsp_multi",
         "cfg": { "streams": [stream] },
         "children": children,
     })
+}
+
+/// The monitor's `Path`: recorded, and what the worker's socket carries.
+const MAIN_STREAM: u64 = 0;
+/// The monitor's `SecondPath`.
+const SUB_STREAM: u64 = 1;
+
+fn stream_json(id: u64, url: &str, username: &str, password: &str, transport: &str) -> Value {
+    let mut stream = json!({
+        "stream_id": id,
+        "url": url,
+        "transport": transport,
+        "max_retry_attempts": -1,
+    });
+    if !username.is_empty() {
+        stream["username"] = json!(username);
+        stream["password"] = json!(password);
+    }
+    stream
+}
+
+/// Whether the worker should open the monitor's sub stream too, for `doc`.
+///
+/// The generated pipeline detects on it: zm-next's `decode_detect` takes the
+/// camera's smallest stream when it isn't told which. Not where a
+/// `decode_ffmpeg` would take the smallest as well: the masked picture that a
+/// monitor with privacy zones records, and the synopsis stages, whose cutouts
+/// must match the detector's outlines and the monitor's frame size.
+///
+/// A `stored` graph chose its stream when it was written, so it gets the sub
+/// stream only if one of its nodes asks for it with `stream_filter`.
+pub fn wants_sub_stream(doc: &Value, stored: bool) -> bool {
+    fn any(node: &Value, test: &dyn Fn(&Value) -> bool) -> bool {
+        test(node)
+            || node
+                .get("children")
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.iter().any(|n| any(n, test)))
+    }
+    let names_it = |node: &Value| {
+        cfg_value(node, "stream_filter")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.contains(&json!(SUB_STREAM)))
+    };
+    let Some(capture) = doc.pointer("/plugins/0") else {
+        return false;
+    };
+    if stored {
+        any(capture, &names_it)
+    } else {
+        has_kind(capture, "decode_detect") && !has_kind(capture, "decode_ffmpeg")
+    }
+}
+
+/// Have the capture open the sub stream beside the main one, and keep the main
+/// one on the worker's socket, which carries one video stream.
+pub fn add_sub_stream(
+    doc: &mut Value,
+    url: &str,
+    username: &str,
+    password: &str,
+    rtsp_transport: &str,
+) {
+    let Some(capture) = doc.pointer_mut("/plugins/0") else {
+        return;
+    };
+    if let Some(streams) = capture
+        .pointer_mut("/cfg/streams")
+        .and_then(Value::as_array_mut)
+    {
+        streams.push(stream_json(
+            SUB_STREAM,
+            url,
+            username,
+            password,
+            rtsp_transport,
+        ));
+        capture["worker_stream"] = json!(MAIN_STREAM);
+    }
 }
 
 /// Wrap a `capture` node in the top-level pipeline document.
@@ -803,6 +875,39 @@ pub fn inject_shared_inference(doc: &mut Value, endpoint: &str, gpu_id: u32) {
             walk(p, endpoint, gpu_id);
         }
     }
+}
+
+/// Have the detector of a generated pipeline check at most `fps` frames a
+/// second, which is ZoneMinder's `AnalysisFPSLimit`.
+pub fn limit_analysis(doc: &mut Value, fps: f64) {
+    let children = doc
+        .pointer_mut("/plugins/0/children")
+        .and_then(Value::as_array_mut);
+    for node in children.into_iter().flatten() {
+        if node["kind"] == "decode_detect" {
+            node["cfg"]["max_fps"] = json!(fps);
+        }
+    }
+}
+
+/// Whether the zm-next `worker` is installed with a `kind` plugin that has the
+/// setting `key`. A worker refuses a pipeline with a key it doesn't know.
+pub fn plugin_has_setting(worker: &Path, kind: &str, key: &str) -> bool {
+    let schema = worker
+        .with_file_name("plugins")
+        .join(kind)
+        .join(format!("{kind}.schema.json"));
+    std::fs::read(schema)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .is_some_and(|schema| schema["properties"].get(key).is_some())
+}
+
+/// Whether [`inject_shared_inference`] gave this serialized pipeline a detector
+/// on `zm-infer`. A stored graph can't hold the key itself.
+pub fn uses_shared_inference(payload: &[u8]) -> bool {
+    const KEY: &[u8] = b"\"infer_endpoint\"";
+    payload.windows(KEY.len()).any(|w| w == KEY)
 }
 
 /// Turn detection [`ZoneSpec`]s into `decode_detect`'s zone JSON, excluding `Privacy`
@@ -1144,6 +1249,90 @@ mod tests {
             extend_alarm_frames: 0,
             object_coords: None,
         }
+    }
+
+    fn generated(zones: &[ZoneSpec], mode: StoreMode, analysis: Analysis) -> Value {
+        generate_pipeline(
+            7,
+            "rtsp://cam/main",
+            "",
+            "",
+            zones,
+            &test_cfg(),
+            mode,
+            Path::new("/tmp/events"),
+            analysis,
+        )
+    }
+
+    #[test]
+    fn only_plain_detection_uses_the_sub_stream() {
+        let wants = |zones: &[ZoneSpec], analysis| {
+            wants_sub_stream(&generated(zones, StoreMode::Both, analysis), false)
+        };
+        assert!(wants(&[], Analysis::Detect));
+        assert!(!wants(&[], Analysis::Off), "nothing would look at it");
+        assert!(!wants(&[], Analysis::Synopsis));
+        let privacy = zone_specs_from_models(
+            &[zone_model(
+                Units::Percent,
+                ZoneType::Privacy,
+                "0,0 50,0 50,50",
+            )],
+            1920,
+            1080,
+        );
+        assert!(
+            !wants(&privacy, Analysis::Detect),
+            "the masked sub stream would be recorded in place of the main one"
+        );
+    }
+
+    #[test]
+    fn a_stored_graph_gets_the_sub_stream_only_by_naming_it() {
+        let composed = |node: Value| {
+            compose_pipeline(
+                7,
+                "rtsp://cam/main",
+                "",
+                "",
+                &json!({ "plugins": [node] }),
+                &[],
+                &test_cfg(),
+                StoreMode::Both,
+                Path::new("/tmp/events"),
+            )
+            .unwrap()
+        };
+        let wants = |node| wants_sub_stream(&composed(node), true);
+        assert!(!wants(json!({ "kind": "decode_detect" })));
+        assert!(!wants(
+            json!({ "kind": "decode_detect", "cfg": { "stream_filter": [0] } })
+        ));
+        assert!(wants(
+            json!({ "kind": "decode_detect", "cfg": { "stream_filter": [1] } })
+        ));
+        assert!(wants(json!({ "kind": "hello", "children": [
+            { "kind": "decode_ffmpeg", "config": { "stream_filter": [1] } }] })));
+    }
+
+    #[test]
+    fn the_sub_stream_is_captured_beside_the_main_one() {
+        let mut doc = generated(&[], StoreMode::Both, Analysis::Detect);
+        let before = doc["plugins"][0]["children"].clone();
+        add_sub_stream(&mut doc, "rtsp://cam/sub", "u", "p", "tcp");
+        let capture = &doc["plugins"][0];
+        assert_eq!(capture["cfg"]["streams"][0]["url"], "rtsp://cam/main");
+        assert_eq!(
+            capture["cfg"]["streams"][1],
+            json!({ "stream_id": 1, "url": "rtsp://cam/sub", "transport": "tcp",
+                    "max_retry_attempts": -1, "username": "u", "password": "p" })
+        );
+        assert_eq!(capture["worker_stream"], 0);
+        assert_eq!(capture["children"], before);
+        // Which stream to detect on is the worker's choice, the recorder's isn't.
+        assert!(before[0]["cfg"].get("stream_filter").is_none());
+        assert_eq!(before[1]["cfg"]["stream_filter"], json!([0]));
     }
 
     /// #307: a percent zone reaches the worker as pixels of the monitor's

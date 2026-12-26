@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use std::path::{Path, PathBuf};
 
-use rust_decimal::prelude::FromPrimitive;
+use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::Decimal;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
@@ -111,6 +111,9 @@ pub struct DaemonManager {
     /// (reconcile + API) can't double-spawn it past start_daemon_with_stdin's
     /// read-check -> spawn TOCTOU (M2; the daemon's flock is the other half).
     infer_spawn_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Monitors whose worker runs its own model although shared inference is on,
+    /// because `zm-infer` kept failing it. Until zm-api restarts.
+    own_model: Arc<RwLock<std::collections::HashSet<u32>>>,
 }
 
 impl DaemonManager {
@@ -132,6 +135,7 @@ impl DaemonManager {
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
             infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
+            own_model: Default::default(),
         }
     }
 
@@ -205,6 +209,7 @@ impl DaemonManager {
             zmnext: None,
             shm_dir: Arc::new(std::sync::RwLock::new(PathBuf::from(DEFAULT_SHM_PATH))),
             infer_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
+            own_model: Default::default(),
         }
     }
 
@@ -340,6 +345,7 @@ impl DaemonManager {
 
         let full_path = match (command.as_str(), &self.zmnext) {
             ("zm-core", Some(rt)) => self.zmcore_binary(rt),
+            ("zm-infer", Some(rt)) => self.config.resolve_infer_binary(&self.zmcore_binary(rt)),
             _ => self.config.resolve_daemon_path(&command),
         };
 
@@ -2096,7 +2102,14 @@ impl DaemonManager {
         }
         let socket = si.socket_name.replace("{gpu}", &si.gpu_id.to_string());
         let socket_path = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
-        let extra = vec!["--socket".to_string(), socket_path];
+        let extra = vec![
+            "--socket".to_string(),
+            socket_path,
+            "--max-batch".to_string(),
+            si.max_batch.to_string(),
+            "--max-wait-us".to_string(),
+            si.max_wait_us.to_string(),
+        ];
         // No stdin payload: the daemon takes its config from argv/env.
         //
         // Don't swallow the result: start_daemon_with_stdin returns Ok(error
@@ -2141,9 +2154,7 @@ impl DaemonManager {
         let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
         {
             let processes = self.processes.read().await;
-            let wanted = processes
-                .iter()
-                .any(|(id, p)| zmnext_monitor_id_from_id(id).is_some() && p.is_running());
+            let wanted = processes.values().any(shares_inference);
             let ours_to_start = processes.get(&id).is_none_or(|p| {
                 p.gave_up.is_none()
                     && matches!(p.state, ProcessState::Stopped | ProcessState::Failed)
@@ -2156,6 +2167,52 @@ impl DaemonManager {
         self.ensure_infer_daemon(&rt).await.is_ok()
     }
 
+    /// The monitors whose running worker sends its detections to `zm-infer`.
+    pub async fn shared_inference_monitors(&self) -> Vec<u32> {
+        let processes = self.processes.read().await;
+        processes
+            .values()
+            .filter(|p| shares_inference(p))
+            .filter_map(|p| p.monitor_id)
+            .collect()
+    }
+
+    /// Whether the shared-inference daemon's process is running.
+    pub async fn infer_daemon_running(&self) -> bool {
+        let Some(rt) = &self.zmnext else {
+            return false;
+        };
+        let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
+        self.daemon_state(&id).await == Some(ProcessState::Running)
+    }
+
+    /// Restart the monitor's worker with its own model instead of `zm-infer`. It
+    /// keeps that model until zm-api restarts.
+    pub async fn stop_sharing_inference(&self, monitor_id: u32) -> AppResult<DaemonResponse> {
+        self.own_model.write().await.insert(monitor_id);
+        self.restart_monitor(monitor_id).await
+    }
+
+    /// Stop the shared-inference daemon if no worker uses it: it holds its model
+    /// in memory and on the GPU for as long as it runs.
+    pub async fn stop_unused_infer_daemon(&self) -> AppResult<()> {
+        let Some(rt) = &self.zmnext else {
+            return Ok(());
+        };
+        let _spawn = self.infer_spawn_lock.lock().await;
+        let id = zminfer_daemon_id(rt.config.share_inference.gpu_id);
+        {
+            let processes = self.processes.read().await;
+            if processes.values().any(shares_inference)
+                || !processes.get(&id).is_some_and(|p| p.can_stop())
+            {
+                return Ok(());
+            }
+        }
+        info!("Stopping {id}: no zm-next worker uses it");
+        self.stop_daemon(&id).await.map(|_| ())
+    }
+
     /// Generate the monitor's pipeline JSON and (re)start its `zm-core` worker.
     /// The worker is keyed by the stable id `zm-core --monitor-id N`; the
     /// generated `--pipeline`/`--socket` paths ride as extra args so stop and
@@ -2164,16 +2221,18 @@ impl DaemonManager {
         let Some(rt) = self.zmnext.clone() else {
             return Ok(DaemonResponse::error("zm-next is not configured"));
         };
+        let monitor_id = monitor.id;
+
+        let payload = std::sync::Arc::new(self.build_zmnext_pipeline_payload(monitor, &rt).await?);
         // Shared inference: have the per-GPU daemon up before the worker, which
         // connects to it on its first detected frame. Without it the worker
         // still captures and records, says it is degraded, and keeps trying to
         // connect; reconcile keeps trying to start the daemon.
-        if let Err(e) = self.ensure_infer_daemon(&rt).await {
-            error!("monitor {}: starting without detections: {e}", monitor.id);
+        if pipeline::uses_shared_inference(&payload) {
+            if let Err(e) = self.ensure_infer_daemon(&rt).await {
+                error!("monitor {monitor_id}: starting without detections: {e}");
+            }
         }
-        let monitor_id = monitor.id;
-
-        let payload = std::sync::Arc::new(self.build_zmnext_pipeline_payload(monitor, &rt).await?);
         let socket_path = format!(
             "{}/stream_{}.sock",
             rt.socks_path.trim_end_matches('/'),
@@ -2310,22 +2369,19 @@ impl DaemonManager {
         let events_root = self.zmnext_events_root(monitor).await;
         let mode = pipeline::StoreMode::from_monitor(&monitor.recording, &monitor.analysing);
 
-        // Strip any credentials embedded in Path; prefer the dedicated User/Pass
-        // columns when set, else fall back to the userinfo parsed from Path.
-        let raw_path = monitor.path.clone().unwrap_or_default();
-        let (clean_url, embedded) = pipeline::split_url_credentials(&raw_path);
-        let username = monitor
-            .user
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| embedded.as_ref().map(|(u, _)| u.clone()))
-            .unwrap_or_default();
-        let password = monitor
-            .pass
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| embedded.as_ref().map(|(_, p)| p.clone()))
-            .unwrap_or_default();
+        // Strip any credentials embedded in a path; prefer the dedicated User/Pass
+        // columns when set, else fall back to the userinfo parsed from the path.
+        let login = |path: &str| {
+            let (url, embedded) = pipeline::split_url_credentials(path);
+            let (user, pass) = embedded.unwrap_or_default();
+            let column = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+            (
+                url,
+                column(&monitor.user).unwrap_or(user),
+                column(&monitor.pass).unwrap_or(pass),
+            )
+        };
+        let (clean_url, username, password) = login(monitor.path.as_deref().unwrap_or_default());
 
         let analysis = pipeline::Analysis::from_monitor(
             &monitor.analysing,
@@ -2357,6 +2413,8 @@ impl DaemonManager {
                 .flatten(),
             None => None,
         };
+        // Whether the monitor runs its own graph, not the default.
+        let mut own_graph = false;
         let mut value = match stored {
             Some(row) => match self
                 .ready_stored_graph(monitor_id, rt, &row.graph_json, !configure_form)
@@ -2364,7 +2422,7 @@ impl DaemonManager {
             {
                 Ok((graph, map)) => {
                     graph_secrets = map;
-                    pipeline::compose_pipeline(
+                    let composed = pipeline::compose_pipeline(
                         monitor_id,
                         &clean_url,
                         &username,
@@ -2374,8 +2432,9 @@ impl DaemonManager {
                         &rt.config.pipeline,
                         mode,
                         &events_root,
-                    )
-                    .unwrap_or_else(default)
+                    );
+                    own_graph = composed.is_some();
+                    composed.unwrap_or_else(default)
                 }
                 Err(why) => {
                     error!(
@@ -2387,6 +2446,33 @@ impl DaemonManager {
             },
             None => default(),
         };
+
+        // Only RTSP: the capture plugin opens nothing else.
+        let second = monitor.second_path.as_deref().unwrap_or_default().trim();
+        let scheme = second.split("://").next().unwrap_or_default();
+        if ["rtsp", "rtsps"].contains(&scheme.to_ascii_lowercase().as_str()) {
+            let (url, username, password) = login(second);
+            if url != clean_url && pipeline::wants_sub_stream(&value, own_graph) {
+                pipeline::add_sub_stream(
+                    &mut value,
+                    &url,
+                    &username,
+                    &password,
+                    &rt.config.pipeline.rtsp_transport,
+                );
+            }
+        }
+
+        // A stored graph sets its own limit.
+        let limit = monitor
+            .analysis_fps_limit
+            .and_then(|fps| fps.to_f64())
+            .filter(|fps| *fps > 0.0 && !own_graph);
+        if let Some(fps) = limit {
+            if pipeline::plugin_has_setting(&self.zmcore_binary(rt), "decode_detect", "max_fps") {
+                pipeline::limit_analysis(&mut value, fps);
+            }
+        }
 
         // The synopsis stages need the decoded frame size and a plate directory,
         // which only the monitor row knows (#128).
@@ -2400,10 +2486,10 @@ impl DaemonManager {
 
         // Shared inference (Phase 1): when enabled, route detection to the per-GPU
         // zm-infer daemon by injecting `infer_endpoint`/`gpu_id` into each detect
-        // node's cfg. Injected here (after graph validation, never persisted); off
-        // by default. The daemon itself is supervised separately.
+        // node's cfg. Injected here (after graph validation, never persisted).
+        // The daemon itself is supervised separately.
         let si = &rt.config.share_inference;
-        if si.enabled {
+        if si.enabled && !self.own_model.read().await.contains(&monitor_id) {
             let socket = si.socket_name.replace("{gpu}", &si.gpu_id.to_string());
             let endpoint = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
             pipeline::inject_shared_inference(&mut value, &endpoint, si.gpu_id);
@@ -3190,7 +3276,7 @@ pub(crate) fn validate_daemon_spec(command: &str, args: &[String]) -> Result<(),
         // validator still enforces them as absolute and traversal-free so a
         // forwarded IPC/HTTP request can't smuggle arbitrary args.
         "zm-core" => validate_zmnext_args(args),
-        // zm-infer per-GPU inference daemon: `--gpu <int> --socket <abs path>`.
+        // zm-infer per-GPU inference daemon.
         "zm-infer" => validate_zminfer_args(args),
         _ => Err(format!("unknown daemon: {:?}", command)),
     };
@@ -3301,14 +3387,20 @@ fn validate_zmnext_args(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Validate the `zm-infer` daemon arg list: `--gpu <int> --socket <abs path>`.
+/// Validate the `zm-infer` daemon arg list: `--gpu <int> --socket <abs path>
+/// --max-batch <int> --max-wait-us <int>`.
 /// zm-api generates these itself; the validator still enforces the shape so a
 /// forwarded IPC/HTTP request can't smuggle arbitrary args.
 fn validate_zminfer_args(args: &[String]) -> Result<(), String> {
     let safe_path = safe_daemon_path;
     match args {
-        [g, gpu, s, sock]
-            if g == "--gpu" && gpu.parse::<u32>().is_ok() && s == "--socket" && safe_path(sock) =>
+        [g, gpu, s, sock, b, batch, w, wait]
+            if g == "--gpu"
+                && s == "--socket"
+                && b == "--max-batch"
+                && w == "--max-wait-us"
+                && [gpu, batch, wait].iter().all(|n| n.parse::<u32>().is_ok())
+                && safe_path(sock) =>
         {
             Ok(())
         }
@@ -3592,6 +3684,15 @@ fn zmnext_monitor_id_from_id(id: &str) -> Option<u32> {
         ["zm-core", "--monitor-id", n] => n.parse().ok(),
         _ => None,
     }
+}
+
+/// Whether this is a running worker whose pipeline sends detections to
+/// `zm-infer`.
+fn shares_inference(p: &ManagedProcess) -> bool {
+    p.is_running()
+        && p.stdin_payload
+            .as_deref()
+            .is_some_and(|payload| pipeline::uses_shared_inference(payload))
 }
 
 /// Stable process-map id for the per-GPU `zm-infer` inference daemon. The
@@ -4185,24 +4286,26 @@ mod tests {
     fn test_zminfer_daemon_id_and_validation() {
         let id = zminfer_daemon_id(0);
         assert_eq!(id, "zm-infer --gpu 0");
-        // id + the `--socket` extra parse back into a validated arg list.
-        let (command, parsed) = parse_daemon_command(
-            &id,
-            &args(&["--socket", &abs("/run/zm/zm_infer_gpu0.sock")]),
-        );
-        assert_eq!(command, "zm-infer");
-        assert!(validate_daemon_spec(&command, &parsed).is_ok());
-        // Reject a relative/traversal socket, a non-numeric gpu, and a missing gpu.
-        assert!(
-            validate_daemon_spec("zm-infer", &args(&["--gpu", "0", "--socket", "rel.sock"]))
-                .is_err()
-        );
-        assert!(validate_daemon_spec(
-            "zm-infer",
-            &args(&["--gpu", "x", "--socket", "/run/zm/s.sock"])
-        )
-        .is_err());
-        assert!(validate_daemon_spec("zm-infer", &args(&["--socket", "/run/zm/s.sock"])).is_err());
+        let given = |id: &str, socket: &str, batch: &str| {
+            // The extras a start adds to the id parse back into its arg list.
+            let extras = [
+                "--socket",
+                socket,
+                "--max-batch",
+                batch,
+                "--max-wait-us",
+                "0",
+            ];
+            let (command, parsed) = parse_daemon_command(id, &args(&extras));
+            assert_eq!(command, "zm-infer");
+            validate_daemon_spec(&command, &parsed)
+        };
+        let socket = abs("/run/zm/zm_infer_gpu0.sock");
+        assert!(given(&id, &socket, "1").is_ok());
+        assert!(given(&id, "rel.sock", "1").is_err());
+        assert!(given("zm-infer --gpu x", &socket, "1").is_err());
+        assert!(given("zm-infer", &socket, "1").is_err(), "no gpu");
+        assert!(given(&id, &socket, "$(id)").is_err());
     }
 
     #[test]
@@ -4599,10 +4702,26 @@ mod tests {
         let mut p = ManagedProcess::new(worker, "w", "zm-core", vec![], true, Some(9));
         p.set_state(ProcessState::Running);
         manager.register_daemon(p).await;
+        install();
+        assert!(!manager.retry_infer_daemon().await, "it has no detector");
+        std::fs::remove_file(&exe).unwrap();
+        let mut doc = serde_json::json!({"plugins": [{"kind": "decode_detect"}]});
+        pipeline::inject_shared_inference(&mut doc, "/run/zm/zm_infer_gpu0.sock", 0);
+        manager
+            .processes
+            .write()
+            .await
+            .get_mut(worker)
+            .unwrap()
+            .stdin_payload = Some(Arc::new(serde_json::to_vec(&doc).unwrap()));
         assert!(!manager.retry_infer_daemon().await, "not installed yet");
         install();
         assert!(manager.retry_infer_daemon().await);
         let id = zminfer_daemon_id(0);
+        assert_eq!(
+            manager.processes.read().await[&id].args[4..],
+            args(&["--max-batch", "1", "--max-wait-us", "0"])
+        );
         assert_eq!(manager.daemon_state(&id).await, Some(ProcessState::Running));
 
         manager.stop_daemon(&id).await.unwrap();

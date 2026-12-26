@@ -3181,6 +3181,260 @@
         ]
       }
     },
+    "/api/v3/discovery/inspect": {
+      "post": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Inspect a single ONVIF device by its device-service XAddr.",
+        "description": "- Requires a valid JWT and unrestricted monitor access.\n- The target URL is gated against SSRF in the service layer.",
+        "operationId": "inspect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Inspected device details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized - Invalid or missing token, or device rejected credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller restricted, or target address not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ONVIF device unavailable or timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
+    "/api/v3/discovery/onboard": {
+      "post": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Onboard a discovered ONVIF device as a new monitor.",
+        "description": "Inspects the device, picks a media profile's RTSP stream URI, and creates an\n`Ffmpeg` monitor with the device's ONVIF URL + credentials. Requires\nMonitors Create (or System Edit), as `POST /monitors` does, and\nunrestricted monitor access; the target URL is SSRF-gated in the service\nlayer.",
+        "operationId": "onboard",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Monitor created from the discovered device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or no usable RTSP profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized, or device rejected credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller restricted, or target address not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ONVIF device unavailable or timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
+    "/api/v3/discovery/probe": {
+      "post": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Run a WS-Discovery probe and return the discovered ONVIF cameras.",
+        "description": "- Requires a valid JWT and unrestricted monitor access (discovery is a\n  whole-network operation with no per-monitor row to scope against).",
+        "operationId": "probe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Discovered camera candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CameraCandidate"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized - Invalid or missing token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller's monitor access is restricted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "jwt": []
+          }
+        ]
+      }
+    },
     "/api/v3/encoder-templates": {
       "get": {
         "tags": [
@@ -4947,6 +5201,26 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The event is archived",
             "content": {
               "application/json": {
                 "schema": {
@@ -12235,6 +12509,16 @@
               }
             }
           },
+          "503": {
+            "description": "The monitor's zmc or zm-next worker is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -12334,7 +12618,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The monitor's stored processing graph",
+            "description": "The monitor's processing graph. `stored` is false when it has none stored and this is the one made from its settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -12354,7 +12638,7 @@
             }
           },
           "404": {
-            "description": "Monitor or stored pipeline not found",
+            "description": "Monitor not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -23314,7 +23598,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100",
+            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100.\nAt most 255 for a monitor zm-next captures.",
             "minimum": 0
           },
           "text": {
@@ -23322,7 +23606,7 @@
               "string",
               "null"
             ],
-            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent."
+            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent.\nDropped for a monitor zm-next captures."
           }
         }
       },
@@ -24057,6 +24341,73 @@
             "format": "int32"
           }
         }
+      },
+      "CameraCandidate": {
+        "type": "object",
+        "description": "A single camera discovered by WS-Discovery, projected for the API.\n\nThis is the de-duplicated, scope-decoded view of one `ProbeMatch`: the\nstable endpoint reference, the transport addresses (`xaddrs`) where the\ndevice's ONVIF services live, and the friendly identity fields parsed from\nthe device's advertised scopes.",
+        "required": [
+          "endpoint_reference",
+          "xaddrs",
+          "types"
+        ],
+        "properties": {
+          "endpoint_reference": {
+            "type": "string",
+            "description": "Device endpoint reference (typically a `urn:uuid:…`); the stable logical\nidentity. May be empty if the device omitted it."
+          },
+          "hardware": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hardware/model string, parsed from the `hardware` scope, if advertised."
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Location string, parsed from the `location` scope, if advertised."
+          },
+          "monitor_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Id of an existing monitor matching this device (by ONVIF-URL / RTSP host),\nif already onboarded. `None` ⇒ a new device the UI can offer to add.",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Friendly device name, parsed from the `name` scope, if advertised."
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Device type tokens (e.g. `NetworkVideoTransmitter`)."
+          },
+          "xaddrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Transport addresses (the `XAddrs` list) — ONVIF service URLs such as\n`http://192.168.1.10/onvif/device_service`. The first is the natural\n`inspect` target."
+          }
+        }
+      },
+      "CaptureEngine": {
+        "type": "string",
+        "description": "The program that captures a monitor.",
+        "enum": [
+          "zmc",
+          "zm-next"
+        ]
       },
       "Capturing": {
         "type": "string",
@@ -30894,6 +31245,167 @@
           "Not"
         ]
       },
+      "InspectProfile": {
+        "type": "object",
+        "description": "One media profile resolved during [`inspect`], with its stream URI.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "encoding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Video encoding (`H264`, `H265`, `JPEG`, …), if known."
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Encoded video height in pixels, if known.",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable profile name, if present."
+          },
+          "stream_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved RTP-Unicast/RTSP stream URI for this profile, if the device\nanswered `GetStreamUri`. `None` when the lookup failed for this profile\n(the rest of the inspection still succeeds)."
+          },
+          "token": {
+            "type": "string",
+            "description": "Profile token (the handle used for subsequent Media calls)."
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Encoded video width in pixels, if known.",
+            "minimum": 0
+          }
+        }
+      },
+      "InspectRequest": {
+        "type": "object",
+        "description": "Request to inspect a single ONVIF device by its service-endpoint URL,\nretrieving device information and media profiles/stream URIs.",
+        "required": [
+          "xaddr",
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "ONVIF password for WS-Security authentication."
+          },
+          "username": {
+            "type": "string",
+            "description": "ONVIF username for WS-Security authentication. Empty string means the\ndevice is queried unauthenticated."
+          },
+          "xaddr": {
+            "type": "string",
+            "description": "ONVIF device-service endpoint URL (the `XAddr` surfaced by a probe, e.g.\n`http://192.168.1.50/onvif/device_service`). Restricted to camera URL\nschemes to prevent SSRF."
+          }
+        }
+      },
+      "InspectResult": {
+        "type": "object",
+        "description": "Result of inspecting a single device: identity plus its media profiles.",
+        "required": [
+          "device_service",
+          "profiles"
+        ],
+        "properties": {
+          "device_service": {
+            "type": "string",
+            "description": "The device-service XAddr that was inspected."
+          },
+          "events_service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Events service XAddr, if advertised."
+          },
+          "firmware_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Firmware version, if reported."
+          },
+          "hardware_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hardware identifier, if reported."
+          },
+          "manufacturer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Device manufacturer, if reported."
+          },
+          "media_service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved Media service XAddr, if the device advertises one."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Device model, if reported."
+          },
+          "monitor_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Id of an existing monitor matching this device, if already onboarded.",
+            "minimum": 0
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectProfile"
+            },
+            "description": "The device's media profiles, each with its resolved stream URI."
+          },
+          "ptz_service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PTZ service XAddr, if advertised."
+          },
+          "serial_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hardware serial number, if reported."
+          }
+        }
+      },
       "Level": {
         "type": "string",
         "description": "A permission level, ordered `None < View < Edit < Create`.\n\n`Create` only exists for `Monitors`: ZoneMinder lets `Edit` change\nexisting monitors but only `Create` add new ones.",
@@ -32335,6 +32847,17 @@
             ],
             "format": "int32"
           },
+          "capture_engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureEngine",
+                "description": "What captures this monitor: zm-next when the monitor is switched to it,\n`[zmnext].enabled` is on and zm-api runs the daemons, otherwise\nZoneMinder's zmc."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capturing": {
             "type": "string"
           },
@@ -32980,6 +33503,13 @@
             "format": "int32",
             "minimum": 0
           },
+          "zmnext_available": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `POST /monitors/{id}/zmnext` can switch this monitor to\nzm-next: it is on, installed, and zm-api runs the daemons. Left out for\na monitor another server runs, since this server can't tell; its\n`GET /monitors/{id}/zmnext` is answered by that server and says."
+          },
           "zone_count": {
             "type": "integer",
             "format": "int32"
@@ -33014,7 +33544,7 @@
               "string",
               "null"
             ],
-            "description": "Live alarm state from the monitor's shared memory: `idle`,\n`prealarm`, `alarm` or `alert` (what `zmu -s` reports). Only on\n`GET /monitor-status/{id}`, and only while zmc is running."
+            "description": "Live alarm state: `idle`, `prealarm`, `alarm` or `alert` (what\n`zmu -s` reports). Only on `GET /monitor-status/{id}`, and only while\nthe monitor's zmc or zm-next worker is running."
           },
           "alarms_disabled": {
             "type": [
@@ -33038,7 +33568,8 @@
             "format": "int32"
           },
           "capture_fps": {
-            "type": "string"
+            "type": "string",
+            "description": "\"0.00\" for a monitor zm-next captures: its worker reports no frame\nrate, and no bandwidth."
           },
           "monitor_id": {
             "type": "integer",
@@ -33220,6 +33751,52 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "OnboardRequest": {
+        "type": "object",
+        "description": "Request to onboard a discovered ONVIF device as a new monitor: inspect it,\npick a media profile's RTSP stream URI, and create an `Ffmpeg` monitor with\nthe device's ONVIF service URL + credentials.",
+        "required": [
+          "xaddr",
+          "username",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Monitor name; defaults to the device model, else \"ONVIF Camera\"."
+          },
+          "password": {
+            "type": "string",
+            "description": "ONVIF password for WS-Security."
+          },
+          "profile_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Media profile token to use. When omitted, the first profile with a\nresolved RTSP stream URI is chosen."
+          },
+          "storage_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Storage id for recordings; defaults to the lowest configured storage (1).",
+            "minimum": 0
+          },
+          "username": {
+            "type": "string",
+            "description": "ONVIF username for WS-Security; empty for unauthenticated devices."
+          },
+          "xaddr": {
+            "type": "string",
+            "description": "ONVIF device-service endpoint URL (the probed `XAddr`). SSRF-gated."
           }
         }
       },
@@ -35041,6 +35618,21 @@
               "null"
             ],
             "description": "`ZM_TELEMETRY_DATA`: whether telemetry is sent."
+          }
+        }
+      },
+      "ProbeRequest": {
+        "type": "object",
+        "description": "Request to run a WS-Discovery multicast probe for ONVIF devices on the local\nnetwork.",
+        "required": [
+          "timeout_ms"
+        ],
+        "properties": {
+          "timeout_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long, in milliseconds, to wait for `ProbeMatch` responses before\nreturning the collected candidates. Bounded to keep the request from\nholding a connection open indefinitely.",
+            "minimum": 0
           }
         }
       },
@@ -41495,9 +42087,14 @@
         "required": [
           "monitor_id",
           "use_zmnext",
+          "available",
           "supervised"
         ],
         "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "`POST` on this path can switch the monitor to zm-next: it is on,\ninstalled, and zm-api runs the daemons."
+          },
           "live": {
             "oneOf": [
               {
@@ -42134,6 +42731,10 @@
     {
       "name": "Zones",
       "description": "Zone management endpoints"
+    },
+    {
+      "name": "Discovery",
+      "description": "ONVIF camera discovery endpoints"
     }
   ]
 }

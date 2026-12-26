@@ -12,6 +12,11 @@ recognisable path forward.
 accepted 1.39.57. On anything older than 1.39.62 this version answers 503 and
 changes nothing.
 
+**If a monitor has a saved zm-next pipeline that gives a model by its path**,
+register that model under `/api/v3/ai/models` and enable it before you upgrade.
+Its file has to be in the models directory. The configured model needs nothing.
+Otherwise the monitor runs the default pipeline until the model is registered.
+
 ### Added
 - **Media tokens** (#304). `POST /api/v3/auth/media-token` returns a token that
   lasts 15 minutes by default and goes in media URLs as `?st=`, so the access
@@ -26,7 +31,20 @@ changes nothing.
 - Reolink cameras that have no RTSP. A monitor's path can be a `neolink://` URL,
   and in takeover mode zm-api runs `zmneolink.pl` when neolink is installed.
   This has not been tried with a real camera.
-
+- Alarms on monitors zm-next captures. `GET /api/v3/events/stream` and
+  `GET /api/v3/monitor-status/{id}` show the worker's alarm state, and
+  `PATCH /api/v3/monitors/{id}/alarm` forces, cancels and turns off its alarms.
+  If the worker isn't running, the alarm request gets a 503.
+- `capture_engine` on monitors says whether zmc or zm-next captures each one, and
+  `zmnext_available` whether it can be switched to zm-next. A client can offer
+  zm-next without asking about each monitor. `zmnext_available` is left out for a
+  monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
+  says there.
+- A monitor's `AnalysisFPSLimit` applies when zm-next captures it. It needs
+  zm-next from 26 December 2026 (commit `830a852`) or later, and a monitor with a
+  saved pipeline sets `max_fps` on its detector instead.
+- Capture and analysis frame rates for monitors zm-next captures, which showed as
+  0.00. They need zm-next from 26 December 2026 (commit `7b528e2`) or later.
 - `at` on monitor actions: the time a scheduled action runs, as an hour, a minute
   and days of the week, instead of a cron spec in `schedule`.
 - `zmnext.pipeline.models_dir`, the directory a pipeline's models have to be in.
@@ -41,19 +59,66 @@ changes nothing.
   other path the monitor runs the default pipeline, and the log says why.
 - A zm-next pipeline may only use settings zm-api knows for each plugin. Saving
   refuses others, and in a saved pipeline they are ignored with a warning.
+- zm-next workers share one copy of the detection model when the server has an
+  NVIDIA GPU and zm-next's `zm-infer` is installed. Each worker loaded its own
+  before, about 1.1 GB of memory per camera. If `zm-infer` fails a worker for two
+  minutes, zm-api restarts that worker with its own model. Set
+  `zmnext.share_inference.enabled` to `false` to keep separate models.
+- The service keeps CUDA's compiled kernels in `/var/lib/zm-api/cuda-cache`. The
+  detection model took about 40 seconds to load at every start without it, and a
+  second with it.
+- zm-next looks for objects in a camera's sub stream when the monitor has a
+  `SecondPath`, and still records the main one. It opens a second connection to
+  the camera, and some cameras allow only a few. Monitors with privacy zones,
+  motion synopsis or a saved pipeline stay on the main stream. A saved pipeline
+  can choose the sub stream with `"stream_filter": [1]` on its detector.
+  This needs zm-next from 26 December 2026 (commit `d30006d`) or later. An older
+  one detects on whichever stream connects first.
+- `GET /api/v3/monitors/{id}/pipeline` answers for a monitor with no saved
+  pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
+
+### Fixed
+- A live HLS view carries on when the monitor's capture process restarts. The
+  picture used to stop until the new process had run for as long as the old one
+  had when the viewer joined. Saving a monitor's settings is enough to restart
+  the process.
+- `zm-api --openapi`, the published API reference and the `openapi.json` attached
+  to releases left out the ONVIF discovery routes
+  (`/api/v3/discovery/probe`, `inspect` and `onboard`). The server's own
+  document had them.
+- Events recorded by zm-next count in the console's hour, day, week, month and
+  total figures, and the size of their files counts toward the storage's used
+  space. Neither did before.
+- ZoneMinder's console shows monitors zm-next captures as running. zm-api writes
+  their `Monitor_Status` rows, as zmc does for its own. Without one, the
+  maintenance audit could close or delete a long zm-next recording while it was
+  still being written.
+- A camera fault reported by a zm-next worker no longer stays on the monitor's
+  zm-next status after the worker is restarted.
+- Deleting an event lowers the totals it was counted in: the storage's used
+  space, and the monitor's hour, day, week and month figures. They stayed too
+  high until the maintenance jobs corrected them. This goes for retention and
+  for purging a monitor too.
+- `DELETE /api/v3/events/{id}` answers 409 for an archived event, as
+  ZoneMinder's own API and console refuse to. Unarchive it first. It used to
+  delete the event and its files. Purging a deleted monitor still removes its
+  archived events.
+- Deleting an event also removes its copy on the secondary storage area, and its
+  `Event_Data` rows. The maintenance audit removes `Event_Data` rows that earlier
+  deletes left.
+- An event delete that the database rolls back to end a deadlock is tried again.
+- A parked car no longer makes events on a monitor zm-next captures. Newer
+  zm-next versions mark objects that stay in one place and don't record them, so
+  each of those events would have had no video. Live viewers still get their
+  boxes.
 
 ### Security
-- Someone allowed to edit a monitor could have its zm-next worker open any file
-  the service can read, by giving it as a model. Pipelines now use registered
-  models only, from the models directory.
-- `describe_vlm.server_url` in a pipeline can no longer point at a cloud metadata
-  service, as was already so for the other addresses.
-- A schedule may hold only digits, `*`, `,`, `-`, `/`, spaces and tabs. Other
-  whitespace was let through and copied to the crontab. On Rocky and other
-  systems with cronie, `crontab` refuses the whole file over one such line, so
-  no scheduled job or action could be changed until it was gone. A line
-  `crontab` refuses is now left out and the rest installed; the cron jobs API
-  names it.
+- zm-next pipelines load registered models only, from the models directory.
+- `describe_vlm.server_url` in a pipeline gets the same address check as the
+  other servers a pipeline names.
+- Cron schedules are held to digits, `*`, `,`, `-`, `/`, spaces and tabs, and
+  crontab lines are written from the checked fields. If `crontab` refuses a line,
+  the rest are still installed and the cron jobs API names the one left out.
 
 ## [3.0.0-alpha.2]
 

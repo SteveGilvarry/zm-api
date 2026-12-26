@@ -36,7 +36,7 @@ fetch_tag_file() { # fetch_tag_file <path-in-repo> <outfile>; ok if absent
     if [ -n "${ZM_REPO:-}" ] && git -C "$ZM_REPO" rev-parse -q --verify "refs/tags/$START_VERSION" >/dev/null; then
         git -C "$ZM_REPO" show "$START_VERSION:$path" > "$out" 2>/dev/null || return 1
     else
-        curl -fsSL "https://raw.githubusercontent.com/ZoneMinder/zoneminder/$START_VERSION/$path" > "$out" || return 1
+        curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/ZoneMinder/zoneminder/$START_VERSION/$path" > "$out" || return 1
     fi
 }
 

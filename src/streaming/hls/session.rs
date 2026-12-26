@@ -143,6 +143,7 @@ impl HlsSession {
             duration: duration_secs,
             uri: format!("segment_{:05}.m4s", segment.sequence),
             is_independent: segment.is_keyframe,
+            discontinuity: segment.discontinuity,
             parts: vec![],
         };
 
@@ -672,5 +673,62 @@ mod tests {
             .idle_sessions(Duration::from_secs(100_000))
             .await
             .is_empty());
+    }
+
+    /// A viewer keeps the same session when the monitor's capture process
+    /// restarts and its clock starts again.
+    #[tokio::test]
+    async fn the_playlist_goes_on_after_the_capture_process_restarts() {
+        use crate::streaming::source::VideoCodec;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut config = test_config();
+        config.storage.path = tmp.path().to_string_lossy().into_owned();
+        let manager = HlsSessionManager::new(config, "/api/v3/live");
+        manager.start_session(7, false).await.unwrap();
+
+        // The first process had run for a minute when the viewer came.
+        for from_us in [60_000_000, 0] {
+            for i in 0..45 {
+                let key = i % 10 == 0;
+                let nal: &[u8] = if key {
+                    &[0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40]
+                } else {
+                    &[0, 0, 0, 1, 0x41, 0x9A, 0x01]
+                };
+                manager
+                    .process_packet(&VideoPacket {
+                        monitor_id: 7,
+                        timestamp_us: from_us + i * 100_000,
+                        is_keyframe: key,
+                        codec: VideoCodec::H264,
+                        data: nal.into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let playlist = manager.get_playlist(7).await.unwrap();
+        let segments: Vec<&str> = playlist
+            .lines()
+            .skip_while(|l| !l.starts_with("#EXTINF"))
+            .collect();
+        assert_eq!(
+            segments,
+            [
+                "#EXTINF:2.000,",
+                "segment_00000.m4s",
+                "#EXTINF:2.000,",
+                "segment_00001.m4s",
+                "#EXTINF:0.500,",
+                "segment_00002.m4s",
+                "#EXT-X-DISCONTINUITY",
+                "#EXTINF:2.000,",
+                "segment_00003.m4s",
+                "#EXTINF:2.000,",
+                "segment_00004.m4s",
+            ]
+        );
     }
 }

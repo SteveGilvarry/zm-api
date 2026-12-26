@@ -33,6 +33,9 @@ pub struct FMP4Segment {
     pub duration: Duration,
     pub timestamp: u64,
     pub is_keyframe: bool,
+    /// The source restarted before this segment, so nothing in it follows on
+    /// from the one before.
+    pub discontinuity: bool,
 }
 
 /// Builder for fMP4 boxes
@@ -117,6 +120,37 @@ struct AudioSample {
 /// describe the track — but never indefinitely.
 const AUDIO_PARAMS_WAIT_SAMPLES: u64 = 100;
 
+/// A step back this large is a new clock: a source counts from zero again when
+/// its capture process restarts or the camera reconnects. Frames sent out of
+/// display order step back by less. The RTSP server uses the same limit.
+const CLOCK_RESTART_US: u64 = 1_000_000;
+
+/// Audio further ahead of the video than this belongs to the clock before a
+/// restart. Video that stops for this long has nothing to play beside it.
+const MAX_AUDIO_LEAD_US: u64 = 10_000_000;
+
+/// How the source's clock maps to the session's, until the source restarts.
+#[derive(Debug, Clone, Copy)]
+struct SourceClock {
+    /// The first frame's time on the source's clock, and on the session's.
+    source_us: u64,
+    session_us: u64,
+    /// The latest video on the source's clock.
+    newest_us: u64,
+}
+
+impl SourceClock {
+    /// `source_us` on the session's clock, which starts near zero. Cameras that
+    /// have run for hours send times large enough to upset hls.js.
+    fn session_time(&self, source_us: u64) -> u64 {
+        self.session_us + source_us.saturating_sub(self.source_us)
+    }
+
+    fn restarted_by(&self, source_us: u64) -> bool {
+        source_us.saturating_add(CLOCK_RESTART_US) < self.newest_us
+    }
+}
+
 /// HLS Segmenter for generating fMP4 segments
 pub struct HlsSegmenter {
     monitor_id: u32,
@@ -136,11 +170,13 @@ pub struct HlsSegmenter {
     /// Whether we've received the first keyframe. Data before first keyframe is
     /// dropped because decoders cannot decode P-frames without a reference IDR.
     received_keyframe: bool,
-    /// First VCL NAL timestamp (microseconds). All subsequent timestamps are
-    /// normalized relative to this so that baseMediaDecodeTime in tfdt starts
-    /// near zero. This avoids problems with hls.js PTS normalization when
-    /// cameras have been running for many hours (large absolute timestamps).
-    base_timestamp_us: Option<u64>,
+    /// `None` until the first keyframe, and again from a restart of the source
+    /// to the keyframe after it.
+    clock: Option<SourceClock>,
+    /// Where on the session's clock the next `clock` starts.
+    resume_us: u64,
+    /// The next segment is the first since the source restarted.
+    discontinuity: bool,
     /// Whether the source is expected to deliver audio (the stream-socket
     /// handshake announced an audio stream). Gates init-segment generation on
     /// audio parameters so the audio track is described in the init that
@@ -184,7 +220,9 @@ impl HlsSegmenter {
             segment_start_time: None,
             target_duration,
             received_keyframe: false,
-            base_timestamp_us: None,
+            clock: None,
+            resume_us: 0,
+            discontinuity: false,
             expect_audio: false,
             audio_params: None,
             init_has_audio: false,
@@ -263,25 +301,29 @@ impl HlsSegmenter {
             return None;
         }
 
+        let mut result = None;
+        if self.clock.is_some_and(|c| c.restarted_by(timestamp_us)) {
+            result = self.end_clock();
+        }
+
         // Drop all frames before the first keyframe — decoders cannot decode
         // P/B-frames without a preceding IDR reference.
         if !self.received_keyframe {
             if is_keyframe {
                 self.received_keyframe = true;
             } else {
-                return None;
+                return result;
             }
         }
 
-        // Normalize timestamps so the session starts near zero. Cameras that have
-        // been running for hours produce huge absolute timestamps (e.g. 12+ hours at
-        // 90kHz) which cause hls.js PTS normalization issues with v1 (64-bit) tfdt.
-        let timestamp_us = {
-            if self.base_timestamp_us.is_none() {
-                self.base_timestamp_us = Some(timestamp_us);
-            }
-            timestamp_us.saturating_sub(self.base_timestamp_us.unwrap())
-        };
+        let session_us = self.resume_us;
+        let clock = self.clock.get_or_insert(SourceClock {
+            source_us: timestamp_us,
+            session_us,
+            newest_us: timestamp_us,
+        });
+        clock.newest_us = clock.newest_us.max(timestamp_us);
+        let timestamp_us = clock.session_time(timestamp_us);
 
         // Convert timestamp to timescale units
         let timestamp = (timestamp_us * self.timescale as u64) / 1_000_000;
@@ -300,7 +342,6 @@ impl HlsSegmenter {
         // (or, when every packet shares one `pts`, never flush at all and
         // produce zero segments). Continuation slices (`first_mb_in_slice > 0`)
         // belong to the picture already being assembled.
-        let mut result = None;
         if let Some(pending) = self.pending_frame.take() {
             let is_new_frame = slice_starts_picture(nal_data, self.codec);
             if is_new_frame {
@@ -319,7 +360,8 @@ impl HlsSegmenter {
                     // current timestamp (zero-length segment) rather than panic.
                     let seg_start = self.segment_start_time.unwrap_or(timestamp);
                     let seg_start_us = seg_start * 1_000_000 / self.timescale as u64;
-                    let segment_duration = Duration::from_micros(timestamp_us - seg_start_us);
+                    let segment_duration =
+                        Duration::from_micros(timestamp_us.saturating_sub(seg_start_us));
 
                     if segment_duration >= self.target_duration {
                         result = self.finalize_segment(timestamp);
@@ -352,6 +394,31 @@ impl HlsSegmenter {
         }
 
         result
+    }
+
+    /// The source restarted: finish the open segment, and wait for a keyframe
+    /// to carry on from where it ends.
+    fn end_clock(&mut self) -> Option<FMP4Segment> {
+        tracing::info!(
+            "Monitor {}: the video source restarted; continuing the HLS session",
+            self.monitor_id
+        );
+        let last = self.flush();
+        if let Some(clock) = self.clock.take() {
+            self.resume_us = match &last {
+                Some(segment) => {
+                    (segment.timestamp * 1_000_000).div_ceil(u64::from(self.timescale))
+                        + segment.duration.as_micros() as u64
+                }
+                None => clock.session_time(clock.newest_us),
+            };
+        }
+        self.discontinuity = true;
+        self.received_keyframe = false;
+        self.segment_start_time = None;
+        self.current_segment_audio.clear();
+        self.open_bytes = 0;
+        last
     }
 
     /// Flush the buffered access unit and emit the final (trailing) segment.
@@ -435,7 +502,11 @@ impl HlsSegmenter {
         if !self.received_keyframe {
             return;
         }
-        let Some(base_us) = self.base_timestamp_us else {
+        // Audio and video cross a restart separately, so either may be on the
+        // other's old clock for a moment.
+        let Some(clock) = self.clock.filter(|c| {
+            !c.restarted_by(timestamp_us) && timestamp_us <= c.newest_us + MAX_AUDIO_LEAD_US
+        }) else {
             return;
         };
 
@@ -443,8 +514,7 @@ impl HlsSegmenter {
             .audio_params
             .expect("audio_params set above")
             .sample_rate;
-        let normalized_us = timestamp_us.saturating_sub(base_us);
-        let timestamp = normalized_us * u64::from(sample_rate) / 1_000_000;
+        let timestamp = clock.session_time(timestamp_us) * u64::from(sample_rate) / 1_000_000;
 
         // Strip the ADTS header — fMP4 carries raw AAC frames.
         let end = header.frame_len.min(data.len());
@@ -1416,6 +1486,7 @@ impl HlsSegmenter {
             duration,
             timestamp: start_time,
             is_keyframe: has_keyframe,
+            discontinuity: std::mem::take(&mut self.discontinuity),
         };
 
         self.sequence += 1;
@@ -2532,7 +2603,7 @@ mod audio_tests {
     use super::*;
 
     /// Minimal ADTS frame: AAC-LC, 16 kHz (index 8) mono, `payload_len` body bytes.
-    fn adts_frame(payload_len: usize) -> Vec<u8> {
+    pub(super) fn adts_frame(payload_len: usize) -> Vec<u8> {
         let frame_len = 7 + payload_len;
         let mut f = vec![0u8; frame_len];
         f[0] = 0xFF;
@@ -2764,5 +2835,128 @@ mod audio_tests {
             "{:?}",
             out[0].duration
         );
+    }
+}
+
+#[cfg(test)]
+mod source_restart_tests {
+    use super::audio_tests::adts_frame;
+    use super::*;
+
+    const IDR: [u8; 8] = [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x40];
+    const P_FRAME: [u8; 7] = [0, 0, 0, 1, 0x41, 0x9A, 0x01];
+
+    /// Ten frames a second with a keyframe every second, on the source's
+    /// clock from `from_us`, and a silent audio frame beside each when asked.
+    fn feed(seg: &mut HlsSegmenter, from_us: u64, frames: u64, audio: bool) -> Vec<FMP4Segment> {
+        let mut out = Vec::new();
+        for i in 0..frames {
+            let ts = from_us + i * 100_000;
+            let key = i % 10 == 0;
+            let nal: &[u8] = if key { &IDR } else { &P_FRAME };
+            out.extend(seg.process_nal(nal, ts, key));
+            if audio {
+                seg.process_audio(&adts_frame(8), ts);
+            }
+        }
+        out
+    }
+
+    fn live_segmenter() -> HlsSegmenter {
+        let mut seg = HlsSegmenter::new(1, Duration::from_secs(2));
+        seg.set_codec(VideoCodec::H264);
+        seg.process_nal(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0xAB, 0x40], 0, false);
+        seg.process_nal(&[0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80], 0, false);
+        seg
+    }
+
+    /// Every segment starts where the one before it ended.
+    fn assert_one_timeline(segments: &[FMP4Segment]) {
+        for pair in segments.windows(2) {
+            let end = pair[0].timestamp + (pair[0].duration.as_micros() as u64 * 9 / 100);
+            assert!(
+                pair[1].timestamp.abs_diff(end) <= 1,
+                "segment {} starts at {}, but the one before ends at {end}",
+                pair[1].sequence,
+                pair[1].timestamp
+            );
+        }
+    }
+
+    #[test]
+    fn segments_carry_on_after_the_capture_process_restarts() {
+        let mut seg = live_segmenter();
+        // The viewer joined a camera that had been running for a minute.
+        let mut all = feed(&mut seg, 60_000_000, 55, false);
+        assert_eq!(all.len(), 2);
+
+        // The new process counts from zero.
+        let after = feed(&mut seg, 0, 55, false);
+        assert_eq!(after.len(), 3, "the open segment, then two new ones");
+        all.extend(after);
+
+        let marks: Vec<bool> = all.iter().map(|s| s.discontinuity).collect();
+        assert_eq!(marks, [false, false, false, true, false]);
+        assert_eq!(all[2].duration, Duration::from_millis(1500));
+        assert_eq!(all[3].duration, Duration::from_secs(2));
+        assert_one_timeline(&all);
+    }
+
+    #[test]
+    fn frames_after_a_restart_wait_for_a_keyframe() {
+        let mut seg = live_segmenter();
+        feed(&mut seg, 60_000_000, 25, false);
+
+        let closed = seg.process_nal(&P_FRAME, 0, false);
+        assert!(closed.is_some(), "the open segment ends at the restart");
+        assert!(seg.process_nal(&P_FRAME, 100_000, false).is_none());
+
+        let after = feed(&mut seg, 200_000, 25, false);
+        assert_eq!(after.len(), 1);
+        assert!(after[0].discontinuity);
+        assert_eq!(after[0].duration, Duration::from_secs(2));
+        assert_eq!(video_sample_count(&after[0].data), 20);
+    }
+
+    #[test]
+    fn audio_from_the_other_side_of_a_restart_is_left_out() {
+        let mut seg = live_segmenter();
+        seg.set_expect_audio(true);
+        seg.process_audio(&adts_frame(8), 60_000_000);
+        seg.generate_init_segment().unwrap();
+        feed(&mut seg, 60_000_000, 25, true);
+
+        // The new process's audio comes before its video, and the last of the
+        // old audio after it.
+        seg.process_audio(&adts_frame(8), 0);
+        assert_eq!(seg.current_segment_audio.len(), 5);
+        assert!(seg.process_nal(&IDR, 0, true).is_some());
+        seg.process_audio(&adts_frame(8), 62_500_000);
+        assert!(seg.current_segment_audio.is_empty());
+
+        // Its later audio stays beside its video.
+        seg.process_audio(&adts_frame(8), 40_000);
+        let audio_s = seg.current_segment_audio[0].timestamp as f64 / 16_000.0;
+        let video_s = seg.segment_start_time.unwrap() as f64 / 90_000.0;
+        assert!(
+            (audio_s - video_s - 0.04).abs() < 0.001,
+            "{audio_s} {video_s}"
+        );
+    }
+
+    #[test]
+    fn a_small_step_back_is_not_a_restart() {
+        let mut seg = live_segmenter();
+        feed(&mut seg, 60_000_000, 10, false);
+        // A keyframe stamped 40 ms before the frame it follows.
+        let next = feed(&mut seg, 60_860_000, 25, false);
+        assert!(next.iter().all(|s| !s.discontinuity));
+        assert_eq!(next.len(), 1);
+    }
+
+    /// The video `trun`'s sample count (see the offsets in
+    /// `test_segment_data_offset_and_trun_flags`).
+    fn video_sample_count(segment: &[u8]) -> u32 {
+        u32::from_be_bytes(segment[80..84].try_into().unwrap())
     }
 }

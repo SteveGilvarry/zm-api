@@ -47,6 +47,18 @@ pub async fn get_by_monitor_id(
     let item = repo::monitor_status::find_by_monitor_id(state.db(), monitor_id).await?;
     let item = item.ok_or_else(|| status_not_found(monitor_id))?;
     let mut response = MonitorStatusResponse::from(&item);
+    if crate::service::monitor_pipeline::runs_here(state, monitor_id).await {
+        use crate::entity::sea_orm_active_enums::Analysing;
+        use crate::service::zmnext::alarm;
+        // Any shared memory there is was left behind by zmc.
+        if let Some(live) = alarm::current(state, monitor_id) {
+            let monitor = repo::monitors::find_by_id(state.db(), monitor_id).await?;
+            response.alarm_state = Some(live.state.to_string());
+            response.alarms_disabled = Some(alarm::held_off(state, monitor_id).await);
+            response.analysing = monitor.map(|m| m.analysing != Analysing::None);
+        }
+        return Ok(response);
+    }
     // The live alarm state lives in zmc's shared memory (#139). The mmap is
     // blocking; absent while zmc isn't running.
     if let Ok(Ok(live)) = tokio::task::spawn_blocking(move || {

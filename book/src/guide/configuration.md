@@ -118,6 +118,8 @@ zm-api's own `zmnext_monitor` table, so ZoneMinder's schema needs no change. zm-
 | `zmnext.worker.binary` | `zm-core` | The worker executable: an absolute path, or a name looked up like the other daemons. Its directory must contain the `plugins/` it loads |
 | `zmnext.pipeline.model_path` | `/var/lib/zm-api/models/yolo26n.onnx` | The object detection model used where a monitor's pipeline names none |
 | `zmnext.pipeline.models_dir` | the directory `model_path` is in | Where the models a pipeline may name have to be. A registered model outside it isn't loaded |
+| `zmnext.share_inference.enabled` | `"auto"` | Whether workers share one detection model, held by `zm-infer`, instead of each loading its own. `"auto"` does so when `zm-infer` is installed and zm-api can open the NVIDIA GPU, and gives a worker its own model if `zm-infer` fails it for two minutes. With `true` there is no such fallback |
+| `zmnext.share_inference.gpu_id` | `0` | The GPU `zm-infer` runs on |
 | `zmnext.ingest.idle_finalize_seconds` | `60` | How long after its last detection an event with no recording is closed; `0` leaves it open |
 
 A monitor's stored pipeline names its models and never gives a path:

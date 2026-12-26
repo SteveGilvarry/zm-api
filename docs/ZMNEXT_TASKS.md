@@ -20,6 +20,8 @@ worker (`zm-core`) over the existing stream-socket protocol. The feature is
 | 2 | Daemon spawns/supervises the worker | `src/daemon/manager.rs` |
 | 3 | Pipeline JSON generator | `src/service/zmnext/pipeline.rs` |
 | 4 | Per-monitor switch (`zmnext_monitor` table) | `src/repo/zmnext_monitor.rs` |
+| — | Alarm state, force and cancel | `src/service/zmnext/alarm.rs`, `src/streaming/source/worker_status.rs` |
+| — | `Monitor_Status` rows | `src/service/zmnext/status_row.rs` |
 | — | Config + wiring | `src/configure/zmnext.rs`, `src/server/state.rs` |
 
 ## Configuration
@@ -73,6 +75,16 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
   anyway: they capture and record without detections, report that they are
   degraded, and connect once the daemon is up. zm-api tries it again every
   minute.
+* `[zmnext.share_inference].enabled` is `"auto"` by default: on when `zm-infer`
+  is installed (next to `zm-core`, or in the daemon directories), `detect_hw` is
+  `auto` or `cuda`, and zm-api can open `/dev/nvidia<gpu_id>` when it starts.
+  Under `"auto"` only, a worker that `zm-infer` fails for two minutes is
+  restarted with its own model until zm-api restarts, and `zm-infer` is stopped
+  a minute after the last worker using it. See `service::zmnext::shared_inference`.
+* `zm-infer` is started only for a worker whose pipeline has a detector.
+* `share_inference.max_batch` (1) and `max_wait_us` (0) are passed to it. Batches
+  of up to 8 were measured at 76 ms a frame with four busy cameras, against 9 ms
+  one at a time (RTX 5070 Ti, yolo26n at 640), and took twice the GPU memory.
 * Supervision/backoff/watchdog/reconcile are the shared `ManagedProcess` paths.
 * Flipping the flag tears the other daemon down on the next `start_monitor`.
 

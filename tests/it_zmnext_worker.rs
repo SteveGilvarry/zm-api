@@ -22,12 +22,19 @@ use zm_api::daemon::DaemonManager;
 use zm_api::entity::{monitors, zmnext_monitor};
 use zm_api::server::state::AppState;
 use zm_api::streaming::source::protocol::build_control_message;
+use zm_api::streaming::source::worker_status::WorkerStatus;
 use zm_api::streaming::source::SourceRouter;
+
+use zm_api::service::event_stream::StreamMessage;
+use zm_api::service::zmnext::status_row::StatusRows;
+
+static STATUS_ROWS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Rig {
     db: DatabaseConnection,
     dir: tempfile::TempDir,
     app: TestApp,
+    state: AppState,
     manager: Arc<DaemonManager>,
     monitor: u32,
     _guard: RowGuard,
@@ -86,7 +93,8 @@ impl Rig {
         Rig {
             db,
             dir,
-            app: TestApp::from_state(state),
+            app: TestApp::from_state(state.clone()),
+            state,
             manager,
             monitor,
             _guard: guard,
@@ -141,9 +149,70 @@ impl Rig {
         panic!("the worker was not started {} times", n + 1);
     }
 
+    fn router(&self) -> &Arc<SourceRouter> {
+        self.state.source_router.as_ref().unwrap()
+    }
+
+    /// `GET /monitor-status/{id}`, once `settled` is happy with it.
+    async fn status_when(&self, settled: impl Fn(&Value) -> bool) -> Value {
+        let path = format!("/monitor-status/{}", self.monitor);
+        let mut body = Value::Null;
+        for _ in 0..50 {
+            body = self.send(Method::GET, &path, json!({})).await;
+            if settled(&body) {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("last status: {body}");
+    }
+
+    /// Wait until what the worker has said about itself is `settled`.
+    async fn worker_says(&self, settled: impl Fn(&WorkerStatus) -> bool) {
+        for _ in 0..50 {
+            let status = self.router().worker_status(self.monitor);
+            if status.is_some_and(|s| settled(&s)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the worker never said so");
+    }
+
+    async fn alarm(&self, body: Value) -> (StatusCode, String) {
+        let resp = self
+            .app
+            .request(
+                Method::PATCH,
+                &format!("/api/v3/monitors/{}/alarm", self.monitor),
+            )
+            .bearer(&superuser_token())
+            .json(&body)
+            .send()
+            .await;
+        (resp.status(), resp.text())
+    }
+
+    /// Writes the row of every zm-next monitor in the database, and calls the
+    /// ones other tests' managers run `NotRunning`. So a test that uses this
+    /// holds [`STATUS_ROWS`].
+    async fn write_status(&self) {
+        StatusRows::new(
+            Arc::new(self.db.clone()),
+            self.manager.clone(),
+            Some(self.router().clone()),
+        )
+        .write()
+        .await
+        .unwrap();
+    }
+
     async fn finish(self) {
         let _ = self.manager.stop_monitor(self.monitor).await;
         let _ = zm_api::repo::monitor_pipeline::delete_by_monitor(&self.db, self.monitor).await;
+        let _ = zm_api::entity::monitor_status::Entity::delete_by_id(self.monitor)
+            .exec(&self.db)
+            .await;
         let _ = zmnext_monitor::Entity::delete_by_id(self.monitor)
             .exec(&self.db)
             .await;
@@ -159,6 +228,42 @@ fn detector(pipeline: &Value) -> &Value {
     let detect = &pipeline["plugins"][0]["children"][0];
     assert_eq!(detect["kind"], "decode_detect", "{pipeline}");
     detect
+}
+
+/// Each monitor says which engine runs it, and whether zm-next could: not once
+/// the worker's program is gone, as `POST .../zmnext` would refuse.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn monitors_say_whether_zm_next_can_run_them() {
+    let rig = Rig::new("zmnext_available", |_| {}).await;
+    let path = format!("/monitors/{}", rig.monitor);
+    let zmnext = format!("{path}/zmnext");
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["capture_engine"], "zmc");
+    assert_eq!(body["zmnext_available"], true);
+    let status = rig.send(Method::GET, &zmnext, json!({})).await;
+    assert_eq!(status["available"], true);
+
+    rig.enable().await;
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["capture_engine"], "zm-next");
+    let edited = rig
+        .send(Method::PATCH, &path, json!({"notes": "engine"}))
+        .await;
+    assert_eq!(edited["capture_engine"], "zm-next");
+    assert_eq!(edited["zmnext_available"], true);
+
+    std::fs::remove_file(rig.dir.path().join("zm-core")).unwrap();
+    let body = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(body["zmnext_available"], false);
+    let status = rig.send(Method::GET, &zmnext, json!({})).await;
+    assert_eq!(status["available"], false);
+    let refused = rig
+        .app
+        .post_json(&format!("/api/v3{zmnext}"), &superuser_token(), &json!({}))
+        .await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    rig.finish().await;
 }
 
 /// Enabling stores no graph: the monitor runs the pipeline made from its row
@@ -463,5 +568,444 @@ async fn old_graphs_with_model_paths_run_only_known_models() {
     let pipeline = rig.pipeline(1).await;
     assert!(!pipeline.to_string().contains("/etc/hosts"), "{pipeline}");
     detector(&pipeline);
+    rig.finish().await;
+}
+
+/// Shared inference that turned itself on takes nothing away: a worker that
+/// `zm-infer` keeps failing gets its own model, and `zm-infer`, which nobody
+/// uses then, stops.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
+    use zm_api::service::zmnext::shared_inference::Watch;
+    let rig = Rig::new("worker_fallback", |c| c.share_inference.enabled = true).await;
+    // Found next to zm-core.
+    let infer = rig.dir.path().join("zm-infer");
+    std::fs::write(&infer, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&infer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    rig.enable().await;
+    let shared = rig.pipeline(0).await;
+    assert!(detector(&shared)["cfg"].get("infer_endpoint").is_some());
+    assert!(rig.manager.infer_daemon_running().await);
+
+    let socket = FakeSocket::open(&rig);
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    rig.worker_says(|_| true).await;
+    let mut watch = Watch::new(rig.manager.clone(), Some(rig.router().clone()));
+    let start = std::time::Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    watch.check(at(0)).await;
+    watch.check(at(300)).await;
+    assert!(given(rig.dir.path(), 1).is_none(), "nothing is wrong yet");
+
+    socket.events.send(no_detections()).unwrap();
+    rig.worker_says(|w| w.degraded.contains_key("zm-infer"))
+        .await;
+    watch.check(at(310)).await;
+    watch.check(at(420)).await;
+    assert!(given(rig.dir.path(), 1).is_none(), "it may still recover");
+    watch.check(at(430)).await;
+    let own = rig.pipeline(1).await;
+    assert!(detector(&own)["cfg"].get("infer_endpoint").is_none());
+
+    watch.check(at(440)).await;
+    assert!(rig.manager.infer_daemon_running().await);
+    watch.check(at(500)).await;
+    assert!(!rig.manager.infer_daemon_running().await);
+
+    // A later start keeps its own model, and doesn't bring zm-infer back.
+    rig.manager.restart_monitor(rig.monitor).await.unwrap();
+    let again = rig.pipeline(2).await;
+    assert!(detector(&again)["cfg"].get("infer_endpoint").is_none());
+    assert!(!rig.manager.infer_daemon_running().await);
+    rig.finish().await;
+}
+
+/// A camera with a sub stream is opened twice: recorded from one, watched from
+/// the other. Edits to the monitor's `SecondPath` reach the worker.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_second_path_is_captured_for_detection() {
+    let rig = Rig::new("worker_substream", |_| {}).await;
+    rig.enable().await;
+    let one = rig.pipeline(0).await;
+    let capture = &one["plugins"][0];
+    assert_eq!(capture["cfg"]["streams"].as_array().unwrap().len(), 1);
+    assert!(capture.get("worker_stream").is_none(), "{one}");
+
+    let path = format!("/monitors/{}", rig.monitor);
+    let second = "rtsp://viewer:p%40ss@camera.invalid/sub";
+    rig.send(Method::PATCH, &path, json!({ "second_path": second }))
+        .await;
+    let two = rig.pipeline(1).await;
+    let capture = &two["plugins"][0];
+    let sub = &capture["cfg"]["streams"][1];
+    assert_eq!(sub["stream_id"], 1);
+    assert_eq!(sub["url"], "rtsp://camera.invalid/sub");
+    assert_eq!(sub["username"], "viewer");
+    assert_eq!(sub["password"], "p@ss");
+    assert_eq!(capture["worker_stream"], 0);
+    assert!(detector(&two)["cfg"].get("stream_filter").is_none());
+
+    // The capture plugin only opens RTSP.
+    rig.send(
+        Method::PATCH,
+        &path,
+        json!({ "second_path": "http://camera.invalid/sub.mjpg" }),
+    )
+    .await;
+    let http = rig.pipeline(2).await;
+    let streams = http["plugins"][0]["cfg"]["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1, "{http}");
+    rig.finish().await;
+}
+
+/// The monitor's `AnalysisFPSLimit` reaches the detector, but only one that has
+/// the setting: a worker refuses a key its schema doesn't have.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn the_analysis_limit_reaches_a_detector_that_has_one() {
+    let rig = Rig::new("worker_max_fps", |_| {}).await;
+    let limit = |fps: f64| {
+        let path = format!("/monitors/{}", rig.monitor);
+        let rig = &rig;
+        async move {
+            rig.send(Method::PATCH, &path, json!({ "analysis_fps_limit": fps }))
+                .await
+        }
+    };
+    let max_fps = |p: &Value| detector(p)["cfg"].get("max_fps").cloned();
+    limit(5.0).await;
+    rig.enable().await;
+    assert_eq!(max_fps(&rig.pipeline(0).await), None, "an older zm-next");
+
+    let plugin = rig.dir.path().join("plugins/decode_detect");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("decode_detect.schema.json"),
+        r#"{"properties":{"max_fps":{"type":"number"}}}"#,
+    )
+    .unwrap();
+    limit(7.5).await;
+    assert_eq!(max_fps(&rig.pipeline(1).await), Some(json!(7.5)));
+    limit(0.0).await;
+    assert_eq!(max_fps(&rig.pipeline(2).await), None, "no limit");
+    rig.finish().await;
+}
+
+/// The socket of a worker that has the `trigger` command. It keeps what it is
+/// told and answers as zm-next does: a state_changed event when the state moves,
+/// and the latest one again to each new client.
+struct FakeSocket {
+    orders: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// The alarm state a new client is told.
+    alarm: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    events: tokio::sync::broadcast::Sender<Vec<u8>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// zm-next's state_changed (`WorkerLink::publishEventJson`).
+fn state_changed(id: u32, score: u32) -> Vec<u8> {
+    let detail = json!({"type": "state_changed", "state_id": id, "score": score}).to_string();
+    let mut p = 0x0201u16.to_le_bytes().to_vec();
+    for (tag, value) in [
+        (0x03, id.to_le_bytes().as_slice()),
+        (0x10, detail.as_bytes()),
+    ] {
+        p.push(tag);
+        p.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        p.extend_from_slice(value);
+    }
+    build_control_message(0x06, 1, &p)
+}
+
+/// capture_failed on the main stream, whose detail goes in the message.
+fn camera_lost() -> Vec<u8> {
+    let detail = json!({"type": "capture_failed", "stream_id": 0}).to_string();
+    let mut p = 0x0105u16.to_le_bytes().to_vec();
+    p.push(0x02);
+    p.extend_from_slice(&(detail.len() as u16).to_le_bytes());
+    p.extend_from_slice(detail.as_bytes());
+    build_control_message(0x06, 1, &p)
+}
+
+/// worker_degraded, as a worker says it when `zm-infer` doesn't answer.
+fn no_detections() -> Vec<u8> {
+    let detail = json!({"type": "worker_degraded", "component": "zm-infer",
+                        "effect": "detections_dropped", "degraded": true,
+                        "reason": "connect failed"})
+    .to_string();
+    let mut p = 0x0403u16.to_le_bytes().to_vec();
+    p.push(0x10);
+    p.extend_from_slice(&(detail.len() as u16).to_le_bytes());
+    p.extend_from_slice(detail.as_bytes());
+    build_control_message(0x06, 1, &p)
+}
+
+impl FakeSocket {
+    fn open(rig: &Rig) -> Self {
+        let sock = rig.dir.path().join(format!("stream_{}.sock", rig.monitor));
+        let _ = std::fs::remove_file(&sock);
+        let listener = tokio::net::UnixListener::bind(sock).unwrap();
+        let orders = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = tokio::sync::broadcast::channel::<Vec<u8>>(16).0;
+        let alarm = Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
+        let (kept, latest, tx) = (orders.clone(), alarm.clone(), events.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut published = tx.subscribe();
+                let hello = json!({
+                    "protocol": {"canonical": 1, "control": 1}, "zm_next": {"version": "0.1.0"},
+                    "state": "running", "plugins": [], "control_peer": true,
+                });
+                let hello = build_control_message(0x14, 0, hello.to_string().as_bytes());
+                stream.write_all(&hello).await.unwrap();
+                let state = latest.lock().unwrap().clone();
+                stream.write_all(&state.unwrap_or_default()).await.unwrap();
+                let (mut from, mut to) = stream.into_split();
+                let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                tokio::spawn(async move {
+                    let mut head = [0u8; 24];
+                    while from.read_exact(&mut head).await.is_ok() {
+                        let len = u32::from_le_bytes(head[0..4].try_into().unwrap()) as usize - 20;
+                        let mut body = vec![0u8; len];
+                        from.read_exact(&mut body).await.unwrap();
+                        let _ = cmd_tx.send(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    }
+                });
+                loop {
+                    tokio::select! {
+                        Ok(event) = published.recv() => to.write_all(&event).await.unwrap(),
+                        cmd = cmds.recv() => {
+                            let Some(cmd) = cmd else { break };
+                            if cmd["cmd"] != "trigger" {
+                                continue; // the subscription
+                            }
+                            let resp = json!({"request_id": cmd["request_id"], "ok": true,
+                                              "message": "", "data": "{}"});
+                            let resp = build_control_message(0x12, 1, resp.to_string().as_bytes());
+                            to.write_all(&resp).await.unwrap();
+                            let state = match cmd["action"].as_str() {
+                                Some("on") => state_changed(3, cmd["score"].as_u64().unwrap() as u32),
+                                _ => state_changed(1, 0),
+                            };
+                            to.write_all(&state).await.unwrap();
+                            *latest.lock().unwrap() = Some(state);
+                            kept.lock().unwrap().push(cmd);
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            orders,
+            alarm,
+            events,
+            task,
+        }
+    }
+
+    fn say_alarm(&self, state: u32, score: u32) {
+        let event = state_changed(state, score);
+        *self.alarm.lock().unwrap() = Some(event.clone());
+        self.events.send(event).unwrap();
+    }
+
+    fn last_order(&self) -> Value {
+        let mut order = self.orders.lock().unwrap().last().cloned().unwrap();
+        order.as_object_mut().unwrap().remove("request_id");
+        order
+    }
+}
+
+/// A worker has no database, so zm-api writes the row the console reads, in
+/// zmc's words.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn the_status_row_follows_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
+    use sea_orm::{ConnectionTrait, Statement};
+    let rig = Rig::new("worker_status", |_| {}).await;
+    rig.write_status().await;
+    let row = || zm_api::repo::monitor_status::find_by_monitor_id(&rig.db, rig.monitor);
+    assert!(row().await.unwrap().is_none(), "zmc writes its own");
+
+    rig.enable().await;
+    rig.pipeline(0).await;
+    rig.write_status().await;
+    let body = rig.status_when(|_| true).await;
+    assert_eq!(body["status"], "Running", "no word from the worker yet");
+    assert!(body.get("alarm_state").is_none(), "{body}");
+
+    let socket = FakeSocket::open(&rig);
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    rig.status_when(|b| b["alarm_state"] == "idle").await;
+    rig.write_status().await;
+    let body = rig.status_when(|_| true).await;
+    assert_eq!(body["status"], "Connected", "{body}");
+    assert_eq!(body["capture_fps"], "0.00");
+
+    // STATS: two u64 counts, then the rates in thousandths.
+    let mut stats = vec![0u8; 16];
+    for (tag, milli) in [(1u8, 25_970u32), (2, 5_004)] {
+        stats.extend([tag, 4, 0]);
+        stats.extend(milli.to_le_bytes());
+    }
+    let mut stats = build_control_message(0x04, 1, &stats);
+    stats[6] = 0; // it comes on the video stream
+    socket.events.send(stats).unwrap();
+    let mut fps = Value::Null;
+    for _ in 0..50 {
+        rig.write_status().await;
+        let body = rig.status_when(|_| true).await;
+        fps = json!([body["capture_fps"], body["analysis_fps"]]);
+        if fps[0] != "0.00" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(fps, json!(["25.97", "5.00"]));
+    // The same status again still moves the time: clients take an old one for a
+    // monitor that went away.
+    rig.db
+        .execute_unprepared(&format!(
+            "UPDATE Monitor_Status SET UpdatedOn = DATE_SUB(NOW(), INTERVAL 1 HOUR) \
+             WHERE MonitorId = {}",
+            rig.monitor
+        ))
+        .await
+        .unwrap();
+    rig.write_status().await;
+    // What the audit asks before it calls a recording abandoned, and zmstats
+    // before it drops the row.
+    let fresh = rig
+        .db
+        .query_all_raw(Statement::from_string(
+            rig.db.get_database_backend(),
+            format!(
+                "SELECT 1 FROM Monitor_Status WHERE MonitorId = {} AND Status = 'Connected' \
+                 AND UpdatedOn > DATE_SUB(NOW(), INTERVAL 1 MINUTE)",
+                rig.monitor
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(fresh.len(), 1);
+
+    socket.events.send(camera_lost()).unwrap();
+    for _ in 0..50 {
+        rig.write_status().await;
+        if rig.status_when(|_| true).await["status"] == "Running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let body = rig.status_when(|_| true).await;
+    assert_eq!(body["status"], "Running");
+    assert_eq!(body["capture_fps"], "0.00", "no camera, no frames");
+
+    rig.manager.stop_monitor(rig.monitor).await.unwrap();
+    rig.write_status().await;
+    assert_eq!(rig.status_when(|_| true).await["status"], "NotRunning");
+    socket.task.abort();
+    rig.finish().await;
+}
+
+/// The alarm state comes from the worker: on the monitor's status, and pushed to
+/// the event stream's subscribers.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn the_workers_alarm_state_reaches_clients() {
+    let _rows = STATUS_ROWS.lock().await;
+    let rig = Rig::new("worker_alarm", |_| {}).await;
+    rig.enable().await;
+    rig.pipeline(0).await;
+    rig.write_status().await;
+    let socket = FakeSocket::open(&rig);
+    // Raised before zm-api connects: the worker repeats it.
+    *socket.alarm.lock().unwrap() = Some(state_changed(3, 87));
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    let body = rig.status_when(|b| b["alarm_state"] == "alarm").await;
+    assert_eq!(body["alarms_disabled"], false);
+    assert!(body["analysing"].is_boolean(), "{body}");
+
+    let mut rx = rig.state.event_hub.subscribe(&rig.state);
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(StreamMessage::AlarmState(a)) = rx.recv().await {
+                    if a.monitor_id == rig.monitor {
+                        return (a.state, a.score);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("an alarm state")
+    };
+    assert_eq!(next().await, ("alarm".into(), 87));
+    socket.say_alarm(4, 0);
+    assert_eq!(next().await, ("alert".into(), 0));
+    socket.say_alarm(1, 0);
+    assert_eq!(next().await.0, "idle");
+    socket.task.abort();
+    let _ = std::fs::remove_file(rig.dir.path().join(format!("stream_{}.sock", rig.monitor)));
+    // The connection is dropped with the socket's task.
+    assert_eq!(next().await.0, "unknown");
+    let body = rig.status_when(|b| b.get("alarm_state").is_none()).await;
+    assert!(body.get("alarms_disabled").is_none(), "{body}");
+    rig.finish().await;
+}
+
+/// Force, cancel, disable and enable go to the worker in its words.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn alarm_orders_go_to_the_worker() {
+    let _rows = STATUS_ROWS.lock().await;
+    let rig = Rig::new("worker_trigger", |_| {}).await;
+    rig.enable().await;
+    rig.pipeline(0).await;
+    rig.write_status().await;
+
+    let (status, body) = rig.alarm(json!({"action": "on"})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("zm-next worker is not running"), "{body}");
+
+    let socket = FakeSocket::open(&rig);
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    rig.status_when(|b| b["alarm_state"] == "idle").await;
+
+    let send = async |body: Value| {
+        let (status, text) = rig.alarm(body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        socket.last_order()
+    };
+    assert_eq!(
+        send(json!({"action": "on", "score": 900, "cause": "Door<bell>", "text": "dropped"})).await,
+        json!({"cmd": "trigger", "action": "on", "cause": "Doorbell", "score": 255})
+    );
+    rig.status_when(|b| b["alarm_state"] == "alarm").await;
+    let cancel = json!({"cmd": "trigger", "action": "cancel"});
+    assert_eq!(send(json!({"action": "off"})).await, cancel);
+    rig.status_when(|b| b["alarm_state"] == "idle").await;
+    assert_eq!(send(json!({"action": "cancel"})).await, cancel);
+
+    assert_eq!(
+        send(json!({"action": "disable_alarms"})).await,
+        json!({"cmd": "trigger", "action": "off"})
+    );
+    assert_eq!(rig.status_when(|_| true).await["alarms_disabled"], true);
+    assert_eq!(send(json!({"action": "enable_alarms"})).await, cancel);
+    assert_eq!(rig.status_when(|_| true).await["alarms_disabled"], false);
+
+    // A new worker process follows the camera, whatever the last one was told.
+    send(json!({"action": "disable_alarms"})).await;
+    rig.manager
+        .restart_daemon(&format!("zm-core --monitor-id {}", rig.monitor), &[])
+        .await
+        .unwrap();
+    rig.status_when(|b| b["alarms_disabled"] == false).await;
+    socket.task.abort();
     rig.finish().await;
 }

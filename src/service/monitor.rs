@@ -2,7 +2,7 @@
 use crate::dto::request::{
     AlarmControlRequest, CreateMonitorRequest, MonitorStateRequest, UpdateMonitorRequest,
 };
-use crate::dto::response::MonitorResponse;
+use crate::dto::response::{CaptureEngine, MonitorResponse};
 use crate::dto::{PaginatedResponse, PaginationParams};
 use crate::entity::sea_orm_active_enums::MonitorType;
 use crate::entity::{monitors, zones};
@@ -44,13 +44,62 @@ fn ensure_visible(scope: &MonitorScope, id: u32, required: Level) -> AppResult<(
     }
 }
 
+/// Which engine captures each monitor, read once for a whole response.
+struct Engines<'a> {
+    state: &'a AppState,
+    /// The monitors switched to zm-next.
+    switched: std::collections::HashSet<u32>,
+    available: bool,
+}
+
+impl<'a> Engines<'a> {
+    async fn load(state: &'a AppState) -> Self {
+        // Without zm-next here or on a peer there is nothing to look up.
+        let switched = if state.config.zmnext.enabled || state.cluster.relays() {
+            repo::zmnext_monitor::enabled_ids(state.db())
+                .await
+                .unwrap_or_else(|e| {
+                    // As `is_enabled` does: a monitor falls back to zmc.
+                    tracing::debug!("listing the zm-next monitors failed: {e}");
+                    Vec::new()
+                })
+        } else {
+            Vec::new()
+        };
+        Self {
+            state,
+            switched: switched.into_iter().collect(),
+            available: crate::service::monitor_pipeline::available(state).is_ok(),
+        }
+    }
+
+    fn mark(&self, mut monitor: MonitorResponse) -> MonitorResponse {
+        let cluster = &self.state.cluster;
+        let here = !cluster.relays()
+            || crate::cluster::owner(cluster.this_server(), monitor.server_id)
+                == crate::cluster::Owner::Here;
+        // The switch outlives a hand-back to ZoneMinder's own daemons, which
+        // start zmc whatever it says. Another server's side can't be read here.
+        let runs_zmnext = self.state.config.zmnext.enabled && self.state.daemon_manager.is_some();
+        let zmnext = self.switched.contains(&monitor.id) && (!here || runs_zmnext);
+        monitor.capture_engine = Some(if zmnext {
+            CaptureEngine::ZmNext
+        } else {
+            CaptureEngine::Zmc
+        });
+        monitor.zmnext_available = here.then_some(self.available);
+        monitor
+    }
+}
+
 pub async fn list_all(state: &AppState, scope: &MonitorScope) -> AppResult<Vec<MonitorResponse>> {
     tracing::debug!("Listing all monitors.");
     let filter = scope.visible_ids(Level::View);
     let monitors = repo::monitors::find_all(state.db(), filter.as_deref()).await?;
+    let engines = Engines::load(state).await;
     Ok(monitors
         .into_iter()
-        .map(|m| MonitorResponse::from(m).for_scope(scope))
+        .map(|m| engines.mark(MonitorResponse::from(m).for_scope(scope)))
         .collect())
 }
 
@@ -65,9 +114,10 @@ pub async fn list_paginated(
     let (items, total) =
         repo::monitors::find_paginated(state.db(), params, filter.as_deref(), include_deleted)
             .await?;
+    let engines = Engines::load(state).await;
     let responses: Vec<MonitorResponse> = items
         .into_iter()
-        .map(|m| MonitorResponse::from(m).for_scope(scope))
+        .map(|m| engines.mark(MonitorResponse::from(m).for_scope(scope)))
         .collect();
     Ok(PaginatedResponse::from_params(responses, total, params))
 }
@@ -83,6 +133,13 @@ pub async fn get_by_id(
         .await?
         .ok_or_else(|| monitor_not_found(id))?;
     Ok(MonitorResponse::from(monitor).for_scope(scope))
+}
+
+/// [`get_by_id`], with the engine that captures the monitor: what
+/// `GET /monitors/{id}` answers. The many internal callers don't need it.
+pub async fn view(state: &AppState, id: u32, scope: &MonitorScope) -> AppResult<MonitorResponse> {
+    let monitor = get_by_id(state, id, scope).await?;
+    Ok(Engines::load(state).await.mark(monitor))
 }
 
 /// The "All" zone ZoneMinder gives every new monitor: the whole picture,
@@ -390,7 +447,9 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
     txn.commit().await?;
     crate::service::monitor_daemons::created(state, &result).await;
 
-    Ok(MonitorResponse::from(result))
+    Ok(Engines::load(state)
+        .await
+        .mark(MonitorResponse::from(result)))
 }
 
 /// `EventStartCommand`/`EventEndCommand` are run by `zmc` (through `/bin/sh -c`
@@ -937,7 +996,9 @@ pub async fn update(
     reorient_zones(&txn, &before, &updated_monitor).await?;
     txn.commit().await?;
     crate::service::monitor_daemons::updated(state, &before, &updated_monitor).await;
-    Ok(MonitorResponse::from(updated_monitor))
+    Ok(Engines::load(state)
+        .await
+        .mark(MonitorResponse::from(updated_monitor)))
 }
 
 /// What `DELETE /monitors/{id}` did.
@@ -1048,8 +1109,14 @@ async fn purge_monitor(state: &AppState, id: u32) -> AppResult<()> {
                 kept += 1;
                 continue;
             }
-            repo::events::delete_with_children(state.db(), event.id).await?;
-            crate::service::event_storage::delete_event_media(state, event).await?;
+            let roots = crate::service::event_storage::deletable_roots(state, event).await?;
+            repo::events::delete_with_children(
+                state.db(),
+                event.id,
+                repo::events::IfArchived::Delete,
+            )
+            .await?;
+            crate::service::event_storage::delete_event_media(&roots, event).await;
             removed += 1;
         }
     }
@@ -1144,7 +1211,9 @@ pub async fn update_state(
     crate::service::monitor_daemons::set_state(state, &monitor_model, action).await;
 
     // Return the current monitor state
-    Ok(MonitorResponse::from(monitor_model))
+    Ok(Engines::load(state)
+        .await
+        .mark(MonitorResponse::from(monitor_model)))
 }
 
 /// The live audio level from zmc's shared memory, renewing the request that
@@ -1231,6 +1300,40 @@ fn alarm_text(text: Option<&str>) -> String {
     }
 }
 
+fn invalid_alarm_action(action: &str) -> AppError {
+    AppError::BadRequestError(format!(
+        "Invalid alarm action: {action}. Valid actions: on, off, cancel, status, \
+         disable_alarms, enable_alarms"
+    ))
+}
+
+/// [`control_alarm`] for a monitor zm-next captures. The worker records the
+/// cause; it has nowhere to put the text.
+async fn control_zmnext_alarm(
+    state: &AppState,
+    id: u32,
+    req: &AlarmControlRequest,
+) -> AppResult<()> {
+    use super::zmnext::alarm::{self, Order};
+    let order = match req.action.as_str() {
+        "on" => Order::Force {
+            cause: alarm_cause(req.cause.as_deref()),
+            score: req.score.unwrap_or(100),
+        },
+        "off" | "cancel" | "enable_alarms" => Order::Cancel,
+        "disable_alarms" => Order::Disable,
+        "status" => {
+            let alarm = alarm::current(state, id);
+            info!("Monitor {id} alarm status: {alarm:?}");
+            return Ok(());
+        }
+        other => return Err(invalid_alarm_action(other)),
+    };
+    alarm::send(state, id, order.clone()).await?;
+    info!("Monitor {id}'s zm-next worker took the alarm order {order:?}");
+    Ok(())
+}
+
 pub async fn control_alarm(
     state: &AppState,
     id: u32,
@@ -1252,8 +1355,10 @@ pub async fn control_alarm(
             })
         })?;
 
-    // Handle the alarm action via shared memory
+    let on_zmnext = super::monitor_pipeline::runs_here(state, id).await;
+    // Handle the alarm action via shared memory, or the zm-next worker
     match req.action.as_str() {
+        _ if on_zmnext => control_zmnext_alarm(state, id, &req).await?,
         "on" => {
             // Trigger alarm via shared memory
             let score = req.score.unwrap_or(100);
@@ -1350,17 +1455,13 @@ pub async fn control_alarm(
                 }
             }
         }
-        _ => {
-            return Err(AppError::BadRequestError(format!(
-                "Invalid alarm action: {}. Valid actions: on, off, cancel, status, \
-                 disable_alarms, enable_alarms",
-                req.action
-            )));
-        }
+        _ => return Err(invalid_alarm_action(&req.action)),
     }
 
     // Return the current monitor state from DB
-    Ok(MonitorResponse::from(monitor_model))
+    Ok(Engines::load(state)
+        .await
+        .mark(MonitorResponse::from(monitor_model)))
 }
 
 #[cfg(test)]

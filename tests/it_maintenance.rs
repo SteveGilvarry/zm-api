@@ -331,9 +331,27 @@ async fn orphaned_frames_are_removed_and_live_ones_kept() {
                 (9930011, 1, 'Normal', NOW(), 0, 0)",
     )
     .await;
+    // The same for Event_Data, which can also name no event at all.
+    exec(
+        &db,
+        "INSERT INTO Event_Data (EventId, MonitorId) \
+         VALUES (9930010, 1), (9930011, 1), (NULL, 1)",
+    )
+    .await;
 
     let audit = AuditService::new(Arc::clone(&db), audit_config(false));
     audit.run_once().await.expect("pass");
+
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) AS n FROM Event_Data \
+             WHERE EventId IS NULL OR EventId IN (9930010, 9930011)"
+        )
+        .await,
+        2,
+        "only the missing event's data should be gone"
+    );
 
     assert_eq!(
         scalar(

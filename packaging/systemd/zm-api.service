@@ -29,6 +29,12 @@ Type=simple
 User=zoneminder
 Group=zoneminder
 
+# Where CUDA keeps the kernels it compiled for the GPU, for zm-next's workers.
+# Its default is the account's home directory, which a service account has no
+# writable one of; without a cache each start of zm-infer takes 40 s or so
+# instead of one, and detects nothing meanwhile. zm-api.env can change it.
+Environment=CUDA_CACHE_PATH=/var/lib/zm-api/cuda-cache
+
 # Environment configuration
 EnvironmentFile=-/etc/zm-api/zm-api.env
 

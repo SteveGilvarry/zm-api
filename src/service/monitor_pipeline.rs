@@ -15,8 +15,8 @@ use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
 use crate::service::zmnext::{graph, models::Models, pipeline};
 
-/// Fetch a monitor's stored processing graph, after verifying the caller can
-/// access the monitor. 404 if the monitor is unknown/forbidden or has no graph.
+/// Fetch a monitor's processing graph: the stored one, or the one made from its
+/// settings. 404 if the monitor is unknown or the caller may not see it.
 pub async fn get(
     state: &AppState,
     monitor_id: u32,
@@ -24,27 +24,41 @@ pub async fn get(
 ) -> AppResult<MonitorPipelineResponse> {
     // Enforce monitor row ACL + existence (404 for unknown/forbidden monitor).
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
-    let row = repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await?;
-    let row = match row {
+    match repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await? {
         // A graph saved before secrets were split out: move them now, so the
         // response never carries a secret value.
-        Some(row) => Some(
-            crate::service::zmnext::secrets::migrate_row(
+        Some(row) => {
+            let row = crate::service::zmnext::secrets::migrate_row(
                 state.db(),
                 &state.config.zmnext.secrets.key_file,
                 row,
             )
-            .await?,
+            .await?;
+            stored_response(state, row).await
+        }
+        None => generated(state, monitor_id).await,
+    }
+}
+
+/// The graph a monitor with none stored runs, made from its settings.
+async fn generated(state: &AppState, monitor_id: u32) -> AppResult<MonitorPipelineResponse> {
+    let monitor = repo::monitors::find_by_id(state.db(), monitor_id)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFoundError(Resource {
+                details: vec![("id".into(), monitor_id.to_string())],
+                resource_type: ResourceType::Monitor,
+            })
+        })?;
+    let synopsis = state.config.synopsis.enabled
+        && state.config.synopsis.enabled_monitors.contains(&monitor_id);
+    Ok(MonitorPipelineResponse::generated(
+        monitor_id,
+        pipeline::default_processing_graph(
+            &state.config.zmnext.pipeline,
+            pipeline::Analysis::from_monitor(&monitor.analysing, synopsis),
         ),
-        None => None,
-    };
-    let row = row.ok_or_else(|| {
-        AppError::NotFoundError(Resource {
-            details: vec![("monitor_id".into(), monitor_id.to_string())],
-            resource_type: ResourceType::Monitor,
-        })
-    })?;
-    stored_response(state, row).await
+    ))
 }
 
 /// A stored graph as the API returns it: one saved when a model was a path
@@ -138,6 +152,46 @@ pub async fn delete(state: &AppState, monitor_id: u32, scope: &MonitorScope) -> 
     Ok(())
 }
 
+/// Whether zm-next captures this monitor here. The monitor's switch stays on
+/// after a hand-back to ZoneMinder's own daemons, which start zmc whatever it
+/// says, so the switch alone doesn't tell.
+pub async fn runs_here(state: &AppState, monitor_id: u32) -> bool {
+    state.config.zmnext.enabled
+        && state.daemon_manager.is_some()
+        && repo::zmnext_monitor::is_enabled(state.db(), monitor_id).await
+}
+
+/// The monitors [`runs_here`] is true of, some of which another server may run.
+pub async fn all_run_here(state: &AppState) -> AppResult<Vec<u32>> {
+    if !state.config.zmnext.enabled || state.daemon_manager.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(repo::zmnext_monitor::enabled_ids(state.db()).await?)
+}
+
+/// Whether this server can run a monitor on zm-next, or why it can't.
+pub fn available(state: &AppState) -> Result<(), String> {
+    let Some(mgr) = state
+        .daemon_manager
+        .as_ref()
+        .filter(|_| state.config.zmnext.enabled)
+    else {
+        return Err(
+            "zm-next is not available on this server: [zmnext].enabled is off, \
+             or daemon control is passive"
+                .to_string(),
+        );
+    };
+    match mgr.zmcore_installed() {
+        Some((path, false)) => Err(format!(
+            "zm-next isn't installed on this server: {} not found \
+             (set [zmnext.worker].binary)",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// "Make this monitor zm-next": switch it on in `zmnext_monitor` and restart it
 /// on a worker. A monitor with no stored graph runs the pipeline made from its
 /// row and zones. That one is returned but not stored: a stored copy would go
@@ -149,48 +203,14 @@ pub async fn enable_zmnext(
 ) -> AppResult<MonitorPipelineResponse> {
     // Setting the flag with no runtime to honour it returned 200 and
     // restarted the legacy zmc for nothing (#121).
-    if !state.config.zmnext.enabled || state.daemon_manager.is_none() {
-        return Err(AppError::ServiceUnavailableError(
-            "zm-next is not available on this server: [zmnext].enabled is off, \
-             or daemon control is passive"
-                .to_string(),
-        ));
-    }
+    available(state).map_err(AppError::ServiceUnavailableError)?;
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
-    // Don't switch a camera to a worker that can't run.
-    if let Some(mgr) = &state.daemon_manager {
-        if let Some((path, false)) = mgr.zmcore_installed() {
-            return Err(AppError::ServiceUnavailableError(format!(
-                "zm-next isn't installed on this server: {} not found \
-                 (set [zmnext.worker].binary)",
-                path.display()
-            )));
-        }
-    }
     repo::zmnext_monitor::set_enabled(state.db(), monitor_id, true, crate::util::time::utc_now())
         .await?;
 
     let response = match repo::monitor_pipeline::find_by_monitor(state.db(), monitor_id).await? {
         Some(existing) => stored_response(state, existing).await?,
-        None => {
-            let monitor = repo::monitors::find_by_id(state.db(), monitor_id)
-                .await?
-                .ok_or_else(|| {
-                    AppError::NotFoundError(Resource {
-                        details: vec![("id".into(), monitor_id.to_string())],
-                        resource_type: ResourceType::Monitor,
-                    })
-                })?;
-            let synopsis = state.config.synopsis.enabled
-                && state.config.synopsis.enabled_monitors.contains(&monitor_id);
-            MonitorPipelineResponse::generated(
-                monitor_id,
-                pipeline::default_processing_graph(
-                    &state.config.zmnext.pipeline,
-                    pipeline::Analysis::from_monitor(&monitor.analysing, synopsis),
-                ),
-            )
-        }
+        None => generated(state, monitor_id).await?,
     };
     apply_or_log(state, monitor_id).await;
     Ok(response)
@@ -265,6 +285,7 @@ pub async fn worker_status(
         crate::dto::response::monitor_pipeline::ZmNextWorkerStatusResponse {
             monitor_id,
             use_zmnext,
+            available: available(state).is_ok(),
             supervised: state.daemon_manager.is_some(),
             worker,
             live: state

@@ -63,6 +63,8 @@ pub struct AppState {
     /// Live WebRTC session slots, shared by WebSocket signalling and WHEP
     /// (`streaming.webrtc.max_connections`).
     pub webrtc_slots: Arc<crate::util::slots::UserSlots>,
+    /// The zm-next monitors whose alarms someone turned off.
+    pub alarms_held_off: Arc<crate::service::zmnext::alarm::HeldOff>,
     /// This host's server id as ZoneMinder's own daemons and web UI work it
     /// out (`ZM_SERVER_ID`, else `ZM_SERVER_NAME` or `ZM_SERVER_HOST` looked
     /// up in `Servers`): which monitors this host's zmdc.pl runs. `None`
@@ -109,6 +111,23 @@ impl AppState {
             worker.display(),
             if installed { "found" } else { "not found" }
         );
+        if config.zmnext.enabled {
+            let infer = config.daemon.resolve_infer_binary(&worker);
+            let installed = infer.is_file();
+            let hw = config.zmnext.pipeline.detect_hw.clone();
+            let share = &mut config.zmnext.share_inference;
+            let gpu = share.gpu_id;
+            share.resolve(&hw, installed, || {
+                crate::configure::zmnext::nvidia_gpu_works(gpu)
+            });
+            tracing::info!(
+                "zm-next shared inference {} (enabled = {:?}, {} {})",
+                if share.enabled { "on" } else { "off" },
+                share.setting,
+                infer.display(),
+                if installed { "found" } else { "not found" }
+            );
+        }
 
         // Apply zm-api-owned migrations (additive, IF NOT EXISTS; only our own
         // tables — never ZoneMinder's). Non-fatal: a failure degrades the owned
@@ -311,6 +330,21 @@ impl AppState {
             ));
             let manager = Arc::new(manager);
             manager.spawn_unsafe_value_report();
+            if config.zmnext.enabled {
+                crate::service::zmnext::status_row::StatusRows::new(
+                    db.clone(),
+                    manager.clone(),
+                    source_router.clone(),
+                )
+                .spawn();
+                if config.zmnext.share_inference.falls_back() {
+                    crate::service::zmnext::shared_inference::Watch::new(
+                        manager.clone(),
+                        source_router.clone(),
+                    )
+                    .spawn();
+                }
+            }
             Some(manager)
         } else {
             tracing::info!("Daemon controller disabled in configuration");
@@ -381,6 +415,7 @@ impl AppState {
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
+            alarms_held_off: Default::default(),
         })
     }
 
@@ -439,6 +474,7 @@ impl AppState {
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
+            alarms_held_off: Default::default(),
         }
     }
 

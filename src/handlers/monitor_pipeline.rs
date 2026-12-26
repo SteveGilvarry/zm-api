@@ -1,6 +1,7 @@
 //! HTTP handlers for a monitor's zm-next processing graph (the "free graph").
 //!
-//! `GET` returns the stored graph (monitor view access required). `PUT`/`DELETE`
+//! `GET` returns the stored graph, or the one made from the monitor's settings
+//! (monitor view access required). `PUT`/`DELETE`
 //! replace/remove it and require **unrestricted** monitor access (reconfiguring
 //! a monitor's AI pipeline is admin-equivalent, mirroring `create_monitor`).
 
@@ -20,9 +21,9 @@ use crate::service::monitor_acl::MonitorScope;
     path = "/api/v3/monitors/{id}/pipeline",
     params(("id" = u32, Path, description = "Monitor identifier")),
     responses(
-        (status = 200, description = "The monitor's stored processing graph", body = MonitorPipelineResponse),
+        (status = 200, description = "The monitor's processing graph. `stored` is false when it has none stored and this is the one made from its settings", body = MonitorPipelineResponse),
         (status = 401, description = "Unauthorized", body = AppResponseError),
-        (status = 404, description = "Monitor or stored pipeline not found", body = AppResponseError),
+        (status = 404, description = "Monitor not found", body = AppResponseError),
         (status = 500, description = "Internal server error", body = AppResponseError)
     ),
     security(("jwt" = [])),

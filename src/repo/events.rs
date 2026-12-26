@@ -318,57 +318,213 @@ pub async fn delete(state: &AppState, id: u64) -> Result<DeleteResult, DbErr> {
     Events::delete_by_id(id).exec(state.db()).await
 }
 
-/// Delete an event and all of its child rows in a single transaction.
+/// Add a new event to its monitor's counts, as zmc does for the events it
+/// opens. ZoneMinder's triggers keep them up to date from there, but leave the
+/// first step to whoever inserts the event.
+pub async fn count_new(
+    db: &DatabaseConnection,
+    event_id: u64,
+    monitor_id: u32,
+    start: sea_orm::prelude::DateTime,
+) -> Result<(), DbErr> {
+    use crate::entity::event_summaries::{self, Column as Summary};
+    use crate::entity::{events_day, events_hour, events_month, events_week};
+    use sea_query::{Expr, OnConflict};
+
+    let event_id =
+        u32::try_from(event_id).map_err(|e| DbErr::Custom(format!("event {event_id}: {e}")))?;
+    macro_rules! add_to {
+        ($($period:ident),*) => {$(
+            $period::Entity::insert($period::ActiveModel {
+                event_id: Set(event_id),
+                monitor_id: Set(monitor_id),
+                start_date_time: Set(Some(start)),
+                disk_space: Set(None),
+            })
+            .exec_without_returning(db)
+            .await?;
+        )*};
+    }
+    add_to!(events_hour, events_day, events_week, events_month);
+
+    let mut counts = OnConflict::column(Summary::MonitorId);
+    for column in [
+        Summary::HourEvents,
+        Summary::DayEvents,
+        Summary::WeekEvents,
+        Summary::MonthEvents,
+        Summary::TotalEvents,
+    ] {
+        let now = Expr::col((event_summaries::Entity, column));
+        counts.value(column, Expr::expr(now.if_null(0)).add(1));
+    }
+    event_summaries::Entity::insert(event_summaries::ActiveModel {
+        monitor_id: Set(monitor_id),
+        hour_events: Set(Some(1)),
+        day_events: Set(Some(1)),
+        week_events: Set(Some(1)),
+        month_events: Set(Some(1)),
+        total_events: Set(Some(1)),
+        ..Default::default()
+    })
+    .on_conflict(counts)
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+
+/// Record how much room an event's files take, and add the difference to its
+/// storage's total. The triggers carry it into the monitor's counts.
+pub async fn set_disk_space(
+    db: &DatabaseConnection,
+    event_id: u64,
+    bytes: u64,
+) -> Result<(), DbErr> {
+    use crate::entity::storage;
+    use sea_query::Expr;
+
+    let Some(event) = Events::find_by_id(event_id).one(db).await? else {
+        return Ok(());
+    };
+    events::ActiveModel {
+        id: Set(event_id),
+        disk_space: Set(Some(bytes)),
+        ..Default::default()
+    }
+    .update(db)
+    .await?;
+    let added = bytes as i64 - event.disk_space.unwrap_or(0) as i64;
+    storage::Entity::update_many()
+        .col_expr(
+            storage::Column::DiskSpace,
+            Expr::expr(Expr::col(storage::Column::DiskSpace).if_null(0)).add(added),
+        )
+        .filter(storage::Column::Id.eq(event.storage_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Whether a delete takes an archived event too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfArchived {
+    Keep,
+    Delete,
+}
+
+/// What became of an event that was to be deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Removal {
+    Removed,
+    /// It is archived, and those were to be kept.
+    Archived,
+    /// Something else deleted it first.
+    Missing,
+}
+
+/// Times a delete is tried when the database picks it to end a deadlock, as
+/// ZoneMinder does.
+const DELETE_ATTEMPTS: u32 = 5;
+
+/// Delete an event and all of its child rows in a single transaction, and take
+/// it off the totals it was counted in.
 ///
-/// ZoneMinder's `Frames` and the per-period stats tables
-/// (`Events_Hour/Day/Week/Month`) plus `Events_Archived` have **no** FK cascade
-/// to `Events`, so deleting only the event row orphans them. `Snapshots_Events`
-/// and `Events_Tags` *do* cascade via their FKs and are removed by the event
-/// delete itself. This is the single DB-side delete both the interactive
-/// `DELETE /events/{id}` path and the retention reaper use, so they can never
-/// leave different debris behind.
-pub async fn delete_with_children<C>(conn: &C, id: u64) -> Result<(), DbErr>
+/// This is the single DB-side delete the `DELETE /events/{id}` path, the
+/// monitor purge and the retention reaper use, so they can never leave
+/// different debris behind.
+pub async fn delete_with_children<C>(
+    conn: &C,
+    id: u64,
+    if_archived: IfArchived,
+) -> Result<Removal, DbErr>
+where
+    C: ConnectionTrait + TransactionTrait,
+{
+    let mut attempt = 1;
+    loop {
+        match delete_once(conn, id, if_archived).await {
+            Err(e) if attempt < DELETE_ATTEMPTS && is_deadlock(&e) => {
+                tracing::debug!("deadlock deleting event {id}, attempt {attempt}: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Whether the database rolled a transaction back to end a deadlock.
+fn is_deadlock(e: &DbErr) -> bool {
+    use sea_orm::RuntimeErr::SqlxError;
+    let (DbErr::Exec(SqlxError(e)) | DbErr::Query(SqlxError(e))) = e else {
+        return false;
+    };
+    // MySQL and MariaDB, then Postgres.
+    e.as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "40001" || code == "40P01")
+}
+
+/// The event is locked first and its period rows go last, the order zmc and
+/// ZoneMinder's own delete take their locks in. READ COMMITTED keeps the
+/// deletes from locking the gaps that new events' rows go into.
+async fn delete_once<C>(conn: &C, id: u64, if_archived: IfArchived) -> Result<Removal, DbErr>
 where
     C: ConnectionTrait + TransactionTrait,
 {
     use crate::entity::{
-        events_archived, events_day, events_hour, events_month, events_week, frames, stats,
+        event_data, events_archived, events_day, events_hour, events_month, events_week, frames,
+        stats, storage,
     };
+    use sea_orm::IsolationLevel;
+    use sea_query::{Expr, Func};
 
-    let txn = conn.begin().await?;
-    frames::Entity::delete_many()
-        .filter(frames::Column::EventId.eq(id))
-        .exec(&txn)
+    let txn = conn
+        .begin_with_config(Some(IsolationLevel::ReadCommitted), None)
         .await?;
-    // Per-frame zone scores; no FK, so they were left behind (#110).
-    stats::Entity::delete_many()
-        .filter(stats::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    events_hour::Entity::delete_many()
-        .filter(events_hour::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    events_day::Entity::delete_many()
-        .filter(events_day::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    events_week::Entity::delete_many()
-        .filter(events_week::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    events_month::Entity::delete_many()
-        .filter(events_month::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    events_archived::Entity::delete_many()
-        .filter(events_archived::Column::EventId.eq(id))
-        .exec(&txn)
-        .await?;
-    // Cascades Snapshots_Events + Events_Tags via their FKs.
+    let Some(event) = Events::find_by_id(id).lock_exclusive().one(&txn).await? else {
+        return Ok(Removal::Missing);
+    };
+    if event.archived != 0 && if_archived == IfArchived::Keep {
+        return Ok(Removal::Archived);
+    }
+
+    macro_rules! delete_rows_of {
+        ($($child:ident),*) => {$(
+            $child::Entity::delete_many()
+                .filter($child::Column::EventId.eq(id))
+                .exec(&txn)
+                .await?;
+        )*};
+    }
+    // No foreign key, so nothing else removes these.
+    delete_rows_of!(stats, event_data, frames);
+    // Snapshots_Events and Events_Tags go with it by their foreign keys. On
+    // MySQL a trigger deletes its period rows and lowers the monitor's counts
+    // by the ones it finds, so they must still be there.
     Events::delete_by_id(id).exec(&txn).await?;
+    // For Postgres, which has no such trigger.
+    delete_rows_of!(
+        events_hour,
+        events_day,
+        events_week,
+        events_month,
+        events_archived
+    );
+
+    if let Some(bytes) = event.disk_space.filter(|bytes| *bytes > 0) {
+        let left = Expr::expr(Expr::col(storage::Column::DiskSpace).if_null(0)).sub(bytes as i64);
+        storage::Entity::update_many()
+            .col_expr(
+                storage::Column::DiskSpace,
+                Func::greatest([left, Expr::val(0)]).into(),
+            )
+            .filter(storage::Column::Id.eq(event.storage_id))
+            .exec(&txn)
+            .await?;
+    }
     txn.commit().await?;
-    Ok(())
+    Ok(Removal::Removed)
 }
 
 /// Get event counts grouped by monitor over time period
@@ -541,32 +697,4 @@ fn hours_ago(hours_back: i64) -> String {
     crate::util::time::utc_civil(boundary)
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
-
-    /// `delete_with_children` runs one transaction that removes the seven
-    /// child tables (Frames, Stats, Events_Hour/Day/Week/Month, Events_Archived)
-    /// plus the event itself — eight exec statements in total. The mock
-    /// supplies exactly eight results, so a missing or extra delete would leave
-    /// the queue mismatched and fail.
-    #[tokio::test]
-    async fn delete_with_children_removes_all_child_rows_and_event() {
-        let db = MockDatabase::new(DatabaseBackend::MySql)
-            .append_exec_results(vec![
-                MockExecResult {
-                    last_insert_id: 0,
-                    rows_affected: 1,
-                };
-                8
-            ])
-            .into_connection();
-
-        delete_with_children(&db, 42)
-            .await
-            .expect("transactional delete should succeed");
-    }
 }

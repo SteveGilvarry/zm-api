@@ -189,6 +189,17 @@ impl DaemonConfig {
             self.resolve_daemon_path(binary)
         }
     }
+
+    /// Where `zm-infer` would be run from: next to the zm-next worker, whose
+    /// version it has to match, otherwise looked up like any other daemon.
+    pub fn resolve_infer_binary(&self, worker: &Path) -> PathBuf {
+        let sibling = worker.with_file_name("zm-infer");
+        if sibling.is_file() {
+            sibling
+        } else {
+            self.resolve_daemon_path("zm-infer")
+        }
+    }
 }
 
 /// Where ZoneMinder's Perl scripts live, by distribution.
