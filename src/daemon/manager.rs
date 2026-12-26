@@ -2102,7 +2102,14 @@ impl DaemonManager {
         }
         let socket = si.socket_name.replace("{gpu}", &si.gpu_id.to_string());
         let socket_path = format!("{}/{}", rt.socks_path.trim_end_matches('/'), socket);
-        let extra = vec!["--socket".to_string(), socket_path];
+        let extra = vec![
+            "--socket".to_string(),
+            socket_path,
+            "--max-batch".to_string(),
+            si.max_batch.to_string(),
+            "--max-wait-us".to_string(),
+            si.max_wait_us.to_string(),
+        ];
         // No stdin payload: the daemon takes its config from argv/env.
         //
         // Don't swallow the result: start_daemon_with_stdin returns Ok(error
@@ -3251,7 +3258,7 @@ pub(crate) fn validate_daemon_spec(command: &str, args: &[String]) -> Result<(),
         // validator still enforces them as absolute and traversal-free so a
         // forwarded IPC/HTTP request can't smuggle arbitrary args.
         "zm-core" => validate_zmnext_args(args),
-        // zm-infer per-GPU inference daemon: `--gpu <int> --socket <abs path>`.
+        // zm-infer per-GPU inference daemon.
         "zm-infer" => validate_zminfer_args(args),
         _ => Err(format!("unknown daemon: {:?}", command)),
     };
@@ -3362,14 +3369,20 @@ fn validate_zmnext_args(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Validate the `zm-infer` daemon arg list: `--gpu <int> --socket <abs path>`.
+/// Validate the `zm-infer` daemon arg list: `--gpu <int> --socket <abs path>
+/// --max-batch <int> --max-wait-us <int>`.
 /// zm-api generates these itself; the validator still enforces the shape so a
 /// forwarded IPC/HTTP request can't smuggle arbitrary args.
 fn validate_zminfer_args(args: &[String]) -> Result<(), String> {
     let safe_path = safe_daemon_path;
     match args {
-        [g, gpu, s, sock]
-            if g == "--gpu" && gpu.parse::<u32>().is_ok() && s == "--socket" && safe_path(sock) =>
+        [g, gpu, s, sock, b, batch, w, wait]
+            if g == "--gpu"
+                && s == "--socket"
+                && b == "--max-batch"
+                && w == "--max-wait-us"
+                && [gpu, batch, wait].iter().all(|n| n.parse::<u32>().is_ok())
+                && safe_path(sock) =>
         {
             Ok(())
         }
@@ -4255,24 +4268,26 @@ mod tests {
     fn test_zminfer_daemon_id_and_validation() {
         let id = zminfer_daemon_id(0);
         assert_eq!(id, "zm-infer --gpu 0");
-        // id + the `--socket` extra parse back into a validated arg list.
-        let (command, parsed) = parse_daemon_command(
-            &id,
-            &args(&["--socket", &abs("/run/zm/zm_infer_gpu0.sock")]),
-        );
-        assert_eq!(command, "zm-infer");
-        assert!(validate_daemon_spec(&command, &parsed).is_ok());
-        // Reject a relative/traversal socket, a non-numeric gpu, and a missing gpu.
-        assert!(
-            validate_daemon_spec("zm-infer", &args(&["--gpu", "0", "--socket", "rel.sock"]))
-                .is_err()
-        );
-        assert!(validate_daemon_spec(
-            "zm-infer",
-            &args(&["--gpu", "x", "--socket", "/run/zm/s.sock"])
-        )
-        .is_err());
-        assert!(validate_daemon_spec("zm-infer", &args(&["--socket", "/run/zm/s.sock"])).is_err());
+        let given = |id: &str, socket: &str, batch: &str| {
+            // The extras a start adds to the id parse back into its arg list.
+            let extras = [
+                "--socket",
+                socket,
+                "--max-batch",
+                batch,
+                "--max-wait-us",
+                "0",
+            ];
+            let (command, parsed) = parse_daemon_command(id, &args(&extras));
+            assert_eq!(command, "zm-infer");
+            validate_daemon_spec(&command, &parsed)
+        };
+        let socket = abs("/run/zm/zm_infer_gpu0.sock");
+        assert!(given(&id, &socket, "1").is_ok());
+        assert!(given(&id, "rel.sock", "1").is_err());
+        assert!(given("zm-infer --gpu x", &socket, "1").is_err());
+        assert!(given("zm-infer", &socket, "1").is_err(), "no gpu");
+        assert!(given(&id, &socket, "$(id)").is_err());
     }
 
     #[test]
@@ -4685,6 +4700,10 @@ mod tests {
         install();
         assert!(manager.retry_infer_daemon().await);
         let id = zminfer_daemon_id(0);
+        assert_eq!(
+            manager.processes.read().await[&id].args[4..],
+            args(&["--max-batch", "1", "--max-wait-us", "0"])
+        );
         assert_eq!(manager.daemon_state(&id).await, Some(ProcessState::Running));
 
         manager.stop_daemon(&id).await.unwrap();

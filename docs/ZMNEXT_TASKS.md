@@ -81,6 +81,9 @@ zm-core --monitor-id <N> --pipeline <dir>/monitor_<N>.json --socket <socks>/stre
   restarted with its own model until zm-api restarts, and `zm-infer` is stopped
   a minute after the last worker using it. See `service::zmnext::shared_inference`.
 * `zm-infer` is started only for a worker whose pipeline has a detector.
+* `share_inference.max_batch` (1) and `max_wait_us` (0) are passed to it. Batches
+  of up to 8 were measured at 76 ms a frame with four busy cameras, against 9 ms
+  one at a time (RTX 5070 Ti, yolo26n at 640), and took twice the GPU memory.
 * Supervision/backoff/watchdog/reconcile are the shared `ManagedProcess` paths.
 * Flipping the flag tears the other daemon down on the next `start_monitor`.
 

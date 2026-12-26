@@ -171,8 +171,11 @@ pub struct ShareInferenceConfig {
     /// Daemon socket filename under the stream-socket dir; `{gpu}` is replaced
     /// with `gpu_id` (e.g. `zm_infer_gpu0.sock`).
     pub socket_name: String,
-    /// Batched-engine knobs forwarded to the worker's remote client.
+    /// The most frames `zm-infer` runs through the model at once. 1 by default:
+    /// with several cameras the batch size keeps changing between runs, and that
+    /// makes each run many times slower than taking frames one by one.
     pub max_batch: u32,
+    /// How long `zm-infer` waits for a batch to fill, in microseconds.
     pub max_wait_us: u32,
 }
 
@@ -284,8 +287,8 @@ impl Default for ShareInferenceConfig {
             enabled: false,
             gpu_id: 0,
             socket_name: "zm_infer_gpu{gpu}.sock".to_string(),
-            max_batch: 8,
-            max_wait_us: 2000,
+            max_batch: 1,
+            max_wait_us: 0,
         }
     }
 }
