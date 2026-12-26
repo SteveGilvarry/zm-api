@@ -12235,6 +12235,16 @@
               }
             }
           },
+          "503": {
+            "description": "The monitor's zmc or zm-next worker is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppResponseError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -12334,7 +12344,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The monitor's stored processing graph",
+            "description": "The monitor's processing graph. `stored` is false when it has none stored and this is the one made from its settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -12354,7 +12364,7 @@
             }
           },
           "404": {
-            "description": "Monitor or stored pipeline not found",
+            "description": "Monitor not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -23282,7 +23292,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100",
+            "description": "Alarm score (1-100+). Only used when action is \"on\". Default: 100.\nAt most 255 for a monitor zm-next captures.",
             "minimum": 0
           },
           "text": {
@@ -23290,7 +23300,7 @@
               "string",
               "null"
             ],
-            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent."
+            "description": "Description text. Only used when action is \"on\". Filtered as the\ncause is, then cut to 255 bytes; up to 4096 bytes may be sent.\nDropped for a monitor zm-next captures."
           }
         }
       },
@@ -24025,6 +24035,14 @@
             "format": "int32"
           }
         }
+      },
+      "CaptureEngine": {
+        "type": "string",
+        "description": "The program that captures a monitor.",
+        "enum": [
+          "zmc",
+          "zm-next"
+        ]
       },
       "Capturing": {
         "type": "string",
@@ -32292,6 +32310,17 @@
             ],
             "format": "int32"
           },
+          "capture_engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureEngine",
+                "description": "What captures this monitor: zm-next when the monitor is switched to it,\n`[zmnext].enabled` is on and zm-api runs the daemons, otherwise\nZoneMinder's zmc."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capturing": {
             "type": "string"
           },
@@ -32937,6 +32966,13 @@
             "format": "int32",
             "minimum": 0
           },
+          "zmnext_available": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `POST /monitors/{id}/zmnext` can switch this monitor to\nzm-next: it is on, installed, and zm-api runs the daemons. Left out for\na monitor another server runs, since this server can't tell; its\n`GET /monitors/{id}/zmnext` is answered by that server and says."
+          },
           "zone_count": {
             "type": "integer",
             "format": "int32"
@@ -32971,7 +33007,7 @@
               "string",
               "null"
             ],
-            "description": "Live alarm state from the monitor's shared memory: `idle`,\n`prealarm`, `alarm` or `alert` (what `zmu -s` reports). Only on\n`GET /monitor-status/{id}`, and only while zmc is running."
+            "description": "Live alarm state: `idle`, `prealarm`, `alarm` or `alert` (what\n`zmu -s` reports). Only on `GET /monitor-status/{id}`, and only while\nthe monitor's zmc or zm-next worker is running."
           },
           "alarms_disabled": {
             "type": [
@@ -32995,7 +33031,8 @@
             "format": "int32"
           },
           "capture_fps": {
-            "type": "string"
+            "type": "string",
+            "description": "\"0.00\" for a monitor zm-next captures: its worker reports no frame\nrate, and no bandwidth."
           },
           "monitor_id": {
             "type": "integer",
@@ -41441,9 +41478,14 @@
         "required": [
           "monitor_id",
           "use_zmnext",
+          "available",
           "supervised"
         ],
         "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "`POST` on this path can switch the monitor to zm-next: it is on,\ninstalled, and zm-api runs the daemons."
+          },
           "live": {
             "oneOf": [
               {

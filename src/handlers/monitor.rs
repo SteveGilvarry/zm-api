@@ -86,7 +86,7 @@ pub async fn get_monitor(
     scope: MonitorScope,
 ) -> AppResult<Json<MonitorResponse>> {
     tracing::debug!("Viewing monitor with ID: {id}.");
-    match service::monitor::get_by_id(&state, id, &scope).await {
+    match service::monitor::view(&state, id, &scope).await {
         Ok(monitor) => Ok(Json(monitor)),
         Err(e) => {
             warn!("Failed to view monitor: {e:?}.");
@@ -325,6 +325,7 @@ pub async fn get_audio_level(
     request_body = AlarmControlRequest,
     responses(
         (status = 200, description = "Monitor alarm controlled successfully", body = MonitorResponse),
+        (status = 503, description = "The monitor's zmc or zm-next worker is not running", body = AppResponseError),
         (status = 400, description = "Invalid request data", body = AppResponseError),
         (status = 401, description = "Unauthorized - Invalid or missing token", body = AppResponseError),
         (status = 404, description = "Monitor not found", body = AppResponseError),

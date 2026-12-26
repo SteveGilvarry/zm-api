@@ -63,6 +63,8 @@ pub struct AppState {
     /// Live WebRTC session slots, shared by WebSocket signalling and WHEP
     /// (`streaming.webrtc.max_connections`).
     pub webrtc_slots: Arc<crate::util::slots::UserSlots>,
+    /// The zm-next monitors whose alarms someone turned off.
+    pub alarms_held_off: Arc<crate::service::zmnext::alarm::HeldOff>,
     /// This host's server id as ZoneMinder's own daemons and web UI work it
     /// out (`ZM_SERVER_ID`, else `ZM_SERVER_NAME` or `ZM_SERVER_HOST` looked
     /// up in `Servers`): which monitors this host's zmdc.pl runs. `None`
@@ -311,6 +313,14 @@ impl AppState {
             ));
             let manager = Arc::new(manager);
             manager.spawn_unsafe_value_report();
+            if config.zmnext.enabled {
+                crate::service::zmnext::status_row::StatusRows::new(
+                    db.clone(),
+                    manager.clone(),
+                    source_router.clone(),
+                )
+                .spawn();
+            }
             Some(manager)
         } else {
             tracing::info!("Daemon controller disabled in configuration");
@@ -381,6 +391,7 @@ impl AppState {
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
+            alarms_held_off: Default::default(),
         })
     }
 
@@ -439,6 +450,7 @@ impl AppState {
             whep: Default::default(),
             media_job_store: Default::default(),
             webrtc_slots: Default::default(),
+            alarms_held_off: Default::default(),
         }
     }
 

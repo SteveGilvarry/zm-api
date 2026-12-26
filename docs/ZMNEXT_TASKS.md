@@ -20,6 +20,8 @@ worker (`zm-core`) over the existing stream-socket protocol. The feature is
 | 2 | Daemon spawns/supervises the worker | `src/daemon/manager.rs` |
 | 3 | Pipeline JSON generator | `src/service/zmnext/pipeline.rs` |
 | 4 | Per-monitor switch (`zmnext_monitor` table) | `src/repo/zmnext_monitor.rs` |
+| — | Alarm state, force and cancel | `src/service/zmnext/alarm.rs`, `src/streaming/source/worker_status.rs` |
+| — | `Monitor_Status` rows | `src/service/zmnext/status_row.rs` |
 | — | Config + wiring | `src/configure/zmnext.rs`, `src/server/state.rs` |
 
 ## Configuration

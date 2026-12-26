@@ -622,6 +622,7 @@ use crate::util::claim::UserClaims;
             // monitor
             AlarmControlRequest,
             MonitorPipelineResponse,
+            crate::dto::response::monitor::CaptureEngine,
             CreateMonitorRequest,
             MonitorResponse,
             UpdateMonitorRequest,

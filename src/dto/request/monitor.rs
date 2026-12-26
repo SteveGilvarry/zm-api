@@ -1347,7 +1347,8 @@ pub struct AlarmControlRequest {
     #[garde(custom(is_valid_alarm_action))]
     pub action: String,
 
-    /// Alarm score (1-100+). Only used when action is "on". Default: 100
+    /// Alarm score (1-100+). Only used when action is "on". Default: 100.
+    /// At most 255 for a monitor zm-next captures.
     #[garde(skip)]
     #[serde(default)]
     pub score: Option<u32>,
@@ -1361,6 +1362,7 @@ pub struct AlarmControlRequest {
 
     /// Description text. Only used when action is "on". Filtered as the
     /// cause is, then cut to 255 bytes; up to 4096 bytes may be sent.
+    /// Dropped for a monitor zm-next captures.
     #[garde(length(max = 4096))]
     #[serde(default)]
     pub text: Option<String>,
