@@ -118,7 +118,12 @@ impl Rig {
             .await
             .unwrap();
         for event in &found {
-            let _ = zm_api::repo::events::delete_with_children(&db, event.id).await;
+            let _ = zm_api::repo::events::delete_with_children(
+                &db,
+                event.id,
+                zm_api::repo::events::IfArchived::Delete,
+            )
+            .await;
         }
         let _ = zm_api::entity::event_summaries::Entity::delete_by_id(monitor)
             .exec(&db)

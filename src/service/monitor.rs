@@ -1109,8 +1109,14 @@ async fn purge_monitor(state: &AppState, id: u32) -> AppResult<()> {
                 kept += 1;
                 continue;
             }
-            repo::events::delete_with_children(state.db(), event.id).await?;
-            crate::service::event_storage::delete_event_media(state, event).await?;
+            let roots = crate::service::event_storage::deletable_roots(state, event).await?;
+            repo::events::delete_with_children(
+                state.db(),
+                event.id,
+                repo::events::IfArchived::Delete,
+            )
+            .await?;
+            crate::service::event_storage::delete_event_media(&roots, event).await;
             removed += 1;
         }
     }

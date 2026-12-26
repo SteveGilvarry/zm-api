@@ -96,6 +96,7 @@ impl OrphanTracker {
 pub struct AuditReport {
     pub orphaned_frames: u64,
     pub orphaned_stats: u64,
+    pub orphaned_event_data: u64,
     pub empty_events: u64,
     pub unclosed_events: u64,
     /// Directories with no `Events` row, moved to quarantine.
@@ -124,6 +125,7 @@ impl AuditReport {
     pub fn total(&self) -> u64 {
         self.orphaned_frames
             + self.orphaned_stats
+            + self.orphaned_event_data
             + self.empty_events
             + self.unclosed_events
             + self.quarantined_dirs
@@ -197,10 +199,11 @@ impl AuditService {
                     Ok(report) if report.is_clean() => debug!("audit pass: nothing to do"),
                     Ok(report) => info!(
                         "audit pass{}: {} orphaned frames, {} orphaned stats, \
-                         {} empty events, {} unclosed events",
+                         {} orphaned event data, {} empty events, {} unclosed events",
                         if report.dry_run { " (dry run)" } else { "" },
                         report.orphaned_frames,
                         report.orphaned_stats,
+                        report.orphaned_event_data,
                         report.empty_events,
                         report.unclosed_events,
                     ),
@@ -219,9 +222,10 @@ impl AuditService {
 
         if self.config.remove_orphaned_frames {
             match self.sweep_orphaned_children().await {
-                Ok((frames, stats)) => {
+                Ok((frames, stats, event_data)) => {
                     report.orphaned_frames = frames;
                     report.orphaned_stats = stats;
+                    report.orphaned_event_data = event_data;
                 }
                 Err(e) => report.fail("orphan sweep", e),
             }
@@ -602,14 +606,15 @@ impl AuditService {
         }
     }
 
-    /// `Frames` and `Stats` rows whose event no longer exists.
+    /// `Frames`, `Stats` and `Event_Data` rows whose event no longer exists.
     ///
     /// Pure database garbage — nothing can reach them, and `Frames` in
     /// particular is the largest table in most installs.
-    async fn sweep_orphaned_children(&self) -> Result<(u64, u64), DbErr> {
+    async fn sweep_orphaned_children(&self) -> Result<(u64, u64, u64), DbErr> {
         let frames = self.delete_children_of_missing_events("Frames").await?;
         let stats = self.delete_children_of_missing_events("Stats").await?;
-        Ok((frames, stats))
+        let event_data = self.delete_children_of_missing_events("Event_Data").await?;
+        Ok((frames, stats, event_data))
     }
 
     /// Delete `table` rows whose `EventId` has no `Events` row.
@@ -629,7 +634,7 @@ impl AuditService {
             format!(
                 "SELECT DISTINCT c.EventId AS id FROM {table} c \
                  LEFT JOIN Events e ON e.Id = c.EventId \
-                 WHERE e.Id IS NULL LIMIT {cap}"
+                 WHERE e.Id IS NULL AND c.EventId IS NOT NULL LIMIT {cap}"
             ),
         ))
         .all(self.db.as_ref())
@@ -1042,6 +1047,7 @@ mod tests {
         let r = AuditReport {
             orphaned_frames: 1,
             orphaned_stats: 2,
+            orphaned_event_data: 0,
             empty_events: 3,
             unclosed_events: 4,
             quarantined_dirs: 5,

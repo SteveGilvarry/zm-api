@@ -40,6 +40,7 @@ use tracing::{debug, info, warn};
 
 use crate::configure::retention::RetentionConfig;
 use crate::entity::{events, storage};
+use crate::repo::events::{IfArchived, Removal};
 
 /// Grace before the first pass after start, so the reaper never fires while
 /// volumes are still mounting or the database is still coming up (#104).
@@ -428,7 +429,19 @@ impl ReapIo for RealIo {
         // crash orphans a reclaimable file rather than a broken-playback row.
         // Both the delete and the media removal are shared with the interactive
         // `DELETE /events/{id}` path so the two can never diverge.
-        crate::repo::events::delete_with_children(self.db.as_ref(), ev.id).await?;
+        let secondary =
+            crate::service::event_storage::deletable_secondary(self.db.as_ref(), ev).await?;
+        match crate::repo::events::delete_with_children(self.db.as_ref(), ev.id, IfArchived::Keep)
+            .await?
+        {
+            Removal::Removed => {}
+            Removal::Archived | Removal::Missing => return Ok(Reaped::Skipped),
+        }
+        // The copy is on another storage area, so failing to remove it (logged)
+        // says nothing about the space on this one.
+        if let Some(path) = secondary {
+            let _ = crate::service::event_storage::remove_event_dir(&path, ev).await;
+        }
         if st.do_delete == 0 {
             debug!(
                 "retention: event {} rows removed; media kept (Storage.DoDelete off)",

@@ -69,6 +69,18 @@ changes nothing.
   report one.
 - A camera fault reported by a zm-next worker no longer stays on the monitor's
   zm-next status after the worker is restarted.
+- Deleting an event lowers the totals it was counted in: the storage's used
+  space, and the monitor's hour, day, week and month figures. They stayed too
+  high until the maintenance jobs corrected them. This goes for retention and
+  for purging a monitor too.
+- `DELETE /api/v3/events/{id}` answers 409 for an archived event, as
+  ZoneMinder's own API and console refuse to. Unarchive it first. It used to
+  delete the event and its files. Purging a deleted monitor still removes its
+  archived events.
+- Deleting an event also removes its copy on the secondary storage area, and its
+  `Event_Data` rows. The maintenance audit removes `Event_Data` rows that earlier
+  deletes left.
+- An event delete that the database rolls back to end a deadlock is tried again.
 - A parked car no longer makes events on a monitor zm-next captures. Newer
   zm-next versions mark objects that stay in one place and don't record them, so
   each of those events would have had no video. Live viewers still get their
