@@ -96,6 +96,8 @@ pub enum SocketEvent {
     CommandResponse(protocol::CommandResponse),
     /// A zm-next worker's hello (`0x14`), sent first on a new connection.
     WorkerHello(protocol::WorkerHello),
+    /// A zm-next worker's frame rates, from its STATS every few seconds.
+    WorkerRates(protocol::WorkerRates),
 }
 
 /// Turn a connect failure into the most actionable variant we can. EACCES is
@@ -428,6 +430,9 @@ impl StreamSocketReader {
                             self.monitor_id, sent, dropped
                         );
                     }
+                }
+                if let Some(rates) = protocol::parse_stats_rates(&payload) {
+                    self.pending.push_back(SocketEvent::WorkerRates(rates));
                 }
             }
             MessageType::Bye => {

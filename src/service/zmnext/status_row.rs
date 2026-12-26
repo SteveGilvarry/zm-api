@@ -7,12 +7,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rust_decimal::Decimal;
 use sea_orm::DatabaseConnection;
 
 use crate::daemon::{process::ProcessState, DaemonManager};
 use crate::entity::sea_orm_active_enums::Status;
 use crate::error::AppResult;
 use crate::repo;
+use crate::streaming::source::protocol::WorkerRates;
 use crate::streaming::source::SourceRouter;
 
 /// zmc's interval. zmstats drops a row not written for a minute.
@@ -60,26 +62,39 @@ impl StatusRows {
             if crate::cluster::owner(self.manager.server_id(), server)
                 == crate::cluster::Owner::Here
             {
-                repo::monitor_status::report(self.db.as_ref(), id, self.status(id).await).await?;
+                let (status, rates) = self.status(id).await;
+                repo::monitor_status::report(
+                    self.db.as_ref(),
+                    id,
+                    status,
+                    fps(rates.capture_milli_fps),
+                    fps(rates.analysis_milli_fps),
+                )
+                .await?;
             }
         }
         Ok(())
     }
 
-    /// In zmc's words: `Running` is a process with no camera yet.
-    async fn status(&self, monitor_id: u32) -> Status {
+    /// In zmc's words: `Running` is a process with no camera yet. The rates are
+    /// zero until there is one.
+    async fn status(&self, monitor_id: u32) -> (Status, WorkerRates) {
         let process = self.manager.zmnext_worker_status(monitor_id).await;
         if process.is_none_or(|p| p.state != ProcessState::Running) {
-            return Status::NotRunning;
+            return (Status::NotRunning, WorkerRates::default());
         }
         let worker = self
             .router
             .as_ref()
             .and_then(|r| r.worker_status(monitor_id));
-        if worker.is_some_and(|w| w.is_capturing()) {
-            Status::Connected
-        } else {
-            Status::Running
+        match worker {
+            Some(w) if w.is_capturing() => (Status::Connected, w.rates),
+            _ => (Status::Running, WorkerRates::default()),
         }
     }
+}
+
+/// Two decimal places, which is what the columns hold.
+fn fps(milli: u32) -> Decimal {
+    Decimal::new(milli.into(), 3).round_dp(2)
 }
