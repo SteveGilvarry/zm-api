@@ -43,6 +43,9 @@ changes nothing.
   before, about 1.1 GB of memory per camera. If `zm-infer` fails a worker for two
   minutes, zm-api restarts that worker with its own model. Set
   `zmnext.share_inference.enabled` to `false` to keep separate models.
+- The service keeps CUDA's compiled kernels in `/var/lib/zm-api/cuda-cache`. The
+  detection model took about 40 seconds to load at every start without it, and a
+  second with it.
 - zm-next looks for objects in a camera's sub stream when the monitor has a
   `SecondPath`, and still records the main one. It opens a second connection to
   the camera, and some cameras allow only a few. Monitors with privacy zones,

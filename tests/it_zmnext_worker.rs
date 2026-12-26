@@ -22,6 +22,7 @@ use zm_api::daemon::DaemonManager;
 use zm_api::entity::{monitors, zmnext_monitor};
 use zm_api::server::state::AppState;
 use zm_api::streaming::source::protocol::build_control_message;
+use zm_api::streaming::source::worker_status::WorkerStatus;
 use zm_api::streaming::source::SourceRouter;
 
 use zm_api::service::event_stream::StreamMessage;
@@ -162,6 +163,18 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("last status: {body}");
+    }
+
+    /// Wait until what the worker has said about itself is `settled`.
+    async fn worker_says(&self, settled: impl Fn(&WorkerStatus) -> bool) {
+        for _ in 0..50 {
+            let status = self.router().worker_status(self.monitor);
+            if status.is_some_and(|s| settled(&s)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the worker never said so");
     }
 
     async fn alarm(&self, body: Value) -> (StatusCode, String) {
@@ -441,7 +454,7 @@ async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
 
     let socket = FakeSocket::open(&rig);
     rig.router().keep_events_for(&[rig.monitor]).await;
-    rig.status_when(|b| b["alarm_state"] == "idle").await;
+    rig.worker_says(|_| true).await;
     let mut watch = Watch::new(rig.manager.clone(), Some(rig.router().clone()));
     let start = std::time::Instant::now();
     let at = |s| start + Duration::from_secs(s);
@@ -450,13 +463,8 @@ async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
     assert!(given(rig.dir.path(), 1).is_none(), "nothing is wrong yet");
 
     socket.events.send(no_detections()).unwrap();
-    for _ in 0..50 {
-        let status = rig.router().worker_status(rig.monitor);
-        if status.is_some_and(|s| s.degraded.contains_key("zm-infer")) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    rig.worker_says(|w| w.degraded.contains_key("zm-infer"))
+        .await;
     watch.check(at(310)).await;
     watch.check(at(420)).await;
     assert!(given(rig.dir.path(), 1).is_none(), "it may still recover");
