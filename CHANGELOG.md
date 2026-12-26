@@ -30,9 +30,16 @@ changes nothing.
   `GET /api/v3/monitor-status/{id}` show the worker's alarm state, and
   `PATCH /api/v3/monitors/{id}/alarm` forces, cancels and turns off its alarms.
   If the worker isn't running, the alarm request gets a 503.
+- `capture_engine` on monitors says whether zmc or zm-next captures each one, and
+  `zmnext_available` whether it can be switched to zm-next. A client can offer
+  zm-next without asking about each monitor. `zmnext_available` is left out for a
+  monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
+  says there.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).
+- `GET /api/v3/monitors/{id}/pipeline` answers for a monitor with no saved
+  pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ### Fixed
 - ZoneMinder's console shows monitors zm-next captures as running. zm-api writes

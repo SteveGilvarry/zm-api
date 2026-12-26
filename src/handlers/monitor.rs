@@ -86,7 +86,7 @@ pub async fn get_monitor(
     scope: MonitorScope,
 ) -> AppResult<Json<MonitorResponse>> {
     tracing::debug!("Viewing monitor with ID: {id}.");
-    match service::monitor::get_by_id(&state, id, &scope).await {
+    match service::monitor::view(&state, id, &scope).await {
         Ok(monitor) => Ok(Json(monitor)),
         Err(e) => {
             warn!("Failed to view monitor: {e:?}.");

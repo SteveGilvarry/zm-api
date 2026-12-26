@@ -4,6 +4,15 @@ use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// The program that captures a monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Dummy)]
+pub enum CaptureEngine {
+    #[serde(rename = "zmc")]
+    Zmc,
+    #[serde(rename = "zm-next")]
+    ZmNext,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema, Dummy)]
 pub struct MonitorResponse {
     pub id: u32,
@@ -169,6 +178,17 @@ pub struct MonitorResponse {
     /// What the live view renders: video, audio visualization, or both.
     pub what_display: String,
     pub recording: String,
+    /// What captures this monitor: zm-next when the monitor is switched to it,
+    /// `[zmnext].enabled` is on and zm-api runs the daemons, otherwise
+    /// ZoneMinder's zmc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_engine: Option<CaptureEngine>,
+    /// Whether `POST /monitors/{id}/zmnext` can switch this monitor to
+    /// zm-next: it is on, installed, and zm-api runs the daemons. Left out for
+    /// a monitor another server runs, since this server can't tell; its
+    /// `GET /monitors/{id}/zmnext` is answered by that server and says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zmnext_available: Option<bool>,
 }
 
 /// Serialize a ZoneMinder DB enum to the variant-name form the request DTOs
@@ -408,6 +428,8 @@ impl From<monitors::Model> for MonitorResponse {
             object_detection_nms_threshold: model.object_detection_nms_threshold,
             what_display: enum_str(&model.what_display),
             recording: enum_str(&model.recording),
+            capture_engine: None,
+            zmnext_available: None,
         }
     }
 }
