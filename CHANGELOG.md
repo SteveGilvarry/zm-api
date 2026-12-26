@@ -59,14 +59,17 @@ changes nothing.
   pipeline too: the one zm-next would run, with `stored: false`. It was a 404.
 
 ### Fixed
+- `zm-api --openapi`, the published API reference and the `openapi.json` attached
+  to releases left out the ONVIF discovery routes
+  (`/api/v3/discovery/probe`, `inspect` and `onboard`). The server's own
+  document had them.
 - Events recorded by zm-next count in the console's hour, day, week, month and
   total figures, and the size of their files counts toward the storage's used
   space. Neither did before.
 - ZoneMinder's console shows monitors zm-next captures as running. zm-api writes
   their `Monitor_Status` rows, as zmc does for its own. Without one, the
   maintenance audit could close or delete a long zm-next recording while it was
-  still being written. The rows have no frame rate, because zm-next doesn't
-  report one.
+  still being written.
 - A camera fault reported by a zm-next worker no longer stays on the monitor's
   zm-next status after the worker is restarted.
 - A parked car no longer makes events on a monitor zm-next captures. Newer
