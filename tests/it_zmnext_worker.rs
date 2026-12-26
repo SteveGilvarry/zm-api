@@ -524,6 +524,39 @@ async fn a_second_path_is_captured_for_detection() {
     rig.finish().await;
 }
 
+/// The monitor's `AnalysisFPSLimit` reaches the detector, but only one that has
+/// the setting: a worker refuses a key its schema doesn't have.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn the_analysis_limit_reaches_a_detector_that_has_one() {
+    let rig = Rig::new("worker_max_fps", |_| {}).await;
+    let limit = |fps: f64| {
+        let path = format!("/monitors/{}", rig.monitor);
+        let rig = &rig;
+        async move {
+            rig.send(Method::PATCH, &path, json!({ "analysis_fps_limit": fps }))
+                .await
+        }
+    };
+    let max_fps = |p: &Value| detector(p)["cfg"].get("max_fps").cloned();
+    limit(5.0).await;
+    rig.enable().await;
+    assert_eq!(max_fps(&rig.pipeline(0).await), None, "an older zm-next");
+
+    let plugin = rig.dir.path().join("plugins/decode_detect");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("decode_detect.schema.json"),
+        r#"{"properties":{"max_fps":{"type":"number"}}}"#,
+    )
+    .unwrap();
+    limit(7.5).await;
+    assert_eq!(max_fps(&rig.pipeline(1).await), Some(json!(7.5)));
+    limit(0.0).await;
+    assert_eq!(max_fps(&rig.pipeline(2).await), None, "no limit");
+    rig.finish().await;
+}
+
 /// The socket of a worker that has the `trigger` command. It keeps what it is
 /// told and answers as zm-next does: a state_changed event when the state moves,
 /// and the latest one again to each new client.

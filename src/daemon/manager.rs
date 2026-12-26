@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use std::path::{Path, PathBuf};
 
-use rust_decimal::prelude::FromPrimitive;
+use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::Decimal;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
@@ -2486,6 +2486,17 @@ impl DaemonManager {
                     &password,
                     &rt.config.pipeline.rtsp_transport,
                 );
+            }
+        }
+
+        // A stored graph sets its own limit.
+        let limit = monitor
+            .analysis_fps_limit
+            .and_then(|fps| fps.to_f64())
+            .filter(|fps| *fps > 0.0 && !own_graph);
+        if let Some(fps) = limit {
+            if pipeline::plugin_has_setting(&self.zmcore_binary(rt), "decode_detect", "max_fps") {
+                pipeline::limit_analysis(&mut value, fps);
             }
         }
 
