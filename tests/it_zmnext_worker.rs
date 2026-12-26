@@ -599,6 +599,27 @@ async fn the_status_row_follows_the_worker() {
     let body = rig.status_when(|_| true).await;
     assert_eq!(body["status"], "Connected", "{body}");
     assert_eq!(body["capture_fps"], "0.00");
+
+    // STATS: two u64 counts, then the rates in thousandths.
+    let mut stats = vec![0u8; 16];
+    for (tag, milli) in [(1u8, 25_970u32), (2, 5_004)] {
+        stats.extend([tag, 4, 0]);
+        stats.extend(milli.to_le_bytes());
+    }
+    let mut stats = build_control_message(0x04, 1, &stats);
+    stats[6] = 0; // it comes on the video stream
+    socket.events.send(stats).unwrap();
+    let mut fps = Value::Null;
+    for _ in 0..50 {
+        rig.write_status().await;
+        let body = rig.status_when(|_| true).await;
+        fps = json!([body["capture_fps"], body["analysis_fps"]]);
+        if fps[0] != "0.00" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(fps, json!(["25.97", "5.00"]));
     // The same status again still moves the time: clients take an old one for a
     // monitor that went away.
     rig.db
@@ -634,7 +655,9 @@ async fn the_status_row_follows_the_worker() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(rig.status_when(|_| true).await["status"], "Running");
+    let body = rig.status_when(|_| true).await;
+    assert_eq!(body["status"], "Running");
+    assert_eq!(body["capture_fps"], "0.00", "no camera, no frames");
 
     rig.manager.stop_monitor(rig.monitor).await.unwrap();
     rig.write_status().await;

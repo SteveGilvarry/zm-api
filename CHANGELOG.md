@@ -35,6 +35,8 @@ changes nothing.
   zm-next without asking about each monitor. `zmnext_available` is left out for a
   monitor another server runs; `available` on `GET /api/v3/monitors/{id}/zmnext`
   says there.
+- Capture and analysis frame rates for monitors zm-next captures, which showed as
+  0.00. They need zm-next from 26 December 2026 (commit `7b528e2`) or later.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.62 (was 1.39.57).

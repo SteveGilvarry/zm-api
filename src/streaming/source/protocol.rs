@@ -519,6 +519,34 @@ pub fn parse_stats(data: &[u8]) -> Result<(u64, u64), ProtocolError> {
     Ok((sent, dropped))
 }
 
+/// How fast a zm-next worker is going, in thousandths of a frame per second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkerRates {
+    pub capture_milli_fps: u32,
+    pub analysis_milli_fps: u32,
+}
+
+/// The rates a zm-next worker adds after the counts in STATS, as a list of
+/// tag, u16 length and value. zmc sends the counts alone, as do older workers.
+pub fn parse_stats_rates(data: &[u8]) -> Option<WorkerRates> {
+    let mut rest = data.get(16..)?;
+    let mut rates = WorkerRates::default();
+    let mut found = false;
+    while let [tag, l0, l1, tail @ ..] = rest {
+        let (value, next) = tail.split_at_checked(usize::from(u16::from_le_bytes([*l0, *l1])))?;
+        if let Ok(value) = value.try_into().map(u32::from_le_bytes) {
+            match tag {
+                0x01 => rates.capture_milli_fps = value,
+                0x02 => rates.analysis_milli_fps = value,
+                _ => {}
+            }
+            found |= matches!(tag, 0x01 | 0x02);
+        }
+        rest = next;
+    }
+    found.then_some(rates)
+}
+
 /// Map an ffmpeg `AVCodecID` from a video HELLO to the pipeline's codec enum.
 pub fn video_codec_from_id(codec_id: u32) -> VideoCodec {
     use ffmpeg_next::ffi::AVCodecID;
@@ -1039,6 +1067,27 @@ mod tests {
             parse_stats(&[0u8; 8]),
             Err(ProtocolError::ShortPayload("STATS"))
         );
+    }
+
+    #[test]
+    fn stats_rates_parse() {
+        use super::test_encode::{tlv, tlv_u32};
+        let counts = [0u8; 16].to_vec();
+        assert_eq!(parse_stats_rates(&counts), None, "zmc's");
+        assert_eq!(parse_stats_rates(&counts[..8]), None);
+
+        let mut payload = counts.clone();
+        payload.extend(tlv_u32(0x01, 25_970));
+        payload.extend(tlv(0x7f, b"later"));
+        payload.extend(tlv_u32(0x02, 5_000));
+        assert_eq!(parse_stats(&payload), Ok((0, 0)));
+        let rates = WorkerRates {
+            capture_milli_fps: 25_970,
+            analysis_milli_fps: 5_000,
+        };
+        assert_eq!(parse_stats_rates(&payload), Some(rates));
+        payload.pop();
+        assert_eq!(parse_stats_rates(&payload), None, "cut short");
     }
 
     #[test]

@@ -1015,6 +1015,7 @@ impl SourceRouter {
                     match result {
                         Ok(
                             SocketEvent::WorkerHello(_)
+                            | SocketEvent::WorkerRates(_)
                             | SocketEvent::MonitorEvent(_)
                             | SocketEvent::CommandResponse(_),
                         ) if !primary => {
@@ -1091,6 +1092,9 @@ impl SourceRouter {
                                 .apply_hello(monitor_id, &hello);
                             let _ = status_tx.send(change);
                             let _ = hello_tx.send(Some((conn_id, hello)));
+                        }
+                        Ok(SocketEvent::WorkerRates(rates)) => {
+                            worker_status.entry(monitor_id).or_default().rates = rates;
                         }
                         Ok(SocketEvent::MonitorEvent(event)) if on_demand_detail(&event).is_some() => {
                             // An on-demand command result. It answers a request
