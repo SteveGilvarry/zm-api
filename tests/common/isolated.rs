@@ -37,15 +37,17 @@ fn inlined(create: &Path, sources: &Path) -> String {
     out
 }
 
-/// ZoneMinder's own updates after `1.39.<after>`, up to `1.39.<to>`.
+/// ZoneMinder's own updates after `1.39.<after>`, up to `1.39.<to>`. A
+/// statement goes before each: a file can end in a comment, and MySQL 8.4's
+/// client then takes a `DELIMITER` that follows for SQL.
 fn updates(after: u32, to: u32) -> String {
     let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("db/legacy");
     (after + 1..=to)
         .filter_map(|n| {
             std::fs::read_to_string(legacy.join(format!("zm_update-1.39.{n}.sql"))).ok()
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|sql| format!("\nSELECT 1;\n{sql}"))
+        .collect()
 }
 
 /// What `zmupdate.pl` records once a schema is at `1.39.<patch>`.
