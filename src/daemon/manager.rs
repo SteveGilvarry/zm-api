@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use std::path::{Path, PathBuf};
 
-use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
@@ -28,6 +28,7 @@ use crate::daemon::stats;
 use crate::entity::sea_orm_active_enums::{Capturing, Function, MonitorType, Status};
 use crate::entity::{filters, monitors, servers, storage, zones};
 use crate::error::AppResult;
+use crate::service::zmnext::detection::Detection;
 use crate::service::zmnext::pipeline;
 use crate::zm_shm::{MonitorShm, DEFAULT_SHM_PATH, DEFAULT_SHM_PREFIX};
 
@@ -2447,12 +2448,22 @@ impl DaemonManager {
             None => default(),
         };
 
-        // Only RTSP: the capture plugin opens nothing else.
-        let second = monitor.second_path.as_deref().unwrap_or_default().trim();
-        let scheme = second.split("://").next().unwrap_or_default();
-        if ["rtsp", "rtsps"].contains(&scheme.to_ascii_lowercase().as_str()) {
-            let (url, username, password) = login(second);
-            if url != clean_url && pipeline::wants_sub_stream(&value, own_graph) {
+        // A stored graph has its detector's settings in it.
+        if let (Some(db), false) = (&self.db, own_graph) {
+            let detection = Detection::load(
+                db.as_ref(),
+                &rt.config.pipeline,
+                Some(&self.zmcore_binary(rt)),
+                monitor,
+                analysis == pipeline::Analysis::Synopsis,
+            )
+            .await?;
+            pipeline::set_detection(&mut value, &detection.for_worker());
+        }
+
+        if let Some(second) = pipeline::second_stream(monitor) {
+            if pipeline::wants_sub_stream(&value, own_graph) {
+                let (url, username, password) = login(second);
                 pipeline::add_sub_stream(
                     &mut value,
                     &url,
@@ -2460,17 +2471,6 @@ impl DaemonManager {
                     &password,
                     &rt.config.pipeline.rtsp_transport,
                 );
-            }
-        }
-
-        // A stored graph sets its own limit.
-        let limit = monitor
-            .analysis_fps_limit
-            .and_then(|fps| fps.to_f64())
-            .filter(|fps| *fps > 0.0 && !own_graph);
-        if let Some(fps) = limit {
-            if pipeline::plugin_has_setting(&self.zmcore_binary(rt), "decode_detect", "max_fps") {
-                pipeline::limit_analysis(&mut value, fps);
             }
         }
 

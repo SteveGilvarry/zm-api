@@ -129,6 +129,14 @@ enabled, and its file has to be an `.onnx` file inside `zmnext.pipeline.models_d
 (symbolic links are followed first). Both are checked when the pipeline is saved
 and each time the worker starts.
 
+To change the detector of one monitor, send only the settings that differ to
+`PUT /api/v3/monitors/{id}/detection`, such as `{"conf_threshold": 0.5}`.
+Everything else keeps following the table above and the monitor's analysis FPS
+limit. `GET` on the same path shows what was set, what the detector runs with, and
+what it would have without. `GET /api/v3/zmnext/models` lists the models that can be
+named there. A monitor with a stored pipeline doesn't use these settings: its
+pipeline has its own.
+
 A worker follows the monitor's own settings: `Recording` and `Analysing` decide
 what is recorded and whether anything is detected, and zone changes reach a
 running worker within a few seconds. Events are written with nobody watching,
