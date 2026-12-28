@@ -67,7 +67,12 @@ pub async fn migrate_database(db: &DatabaseConnection) -> AppResult {
     // CI/dev, or a bridged legacy install) must have the baseline stamped,
     // not executed. Errors out when an old legacy schema needs the bridge.
     crate::migration::stamp::stamp_baseline_if_schema_current(db).await?;
-    crate::migration::Migrator::up(db, None).await?;
+    if crate::migration::schema_check::check(db).await?.is_older() {
+        // ZoneMinder's tables are its own to upgrade.
+        crate::migration::create_own_tables(db).await?;
+    } else {
+        crate::migration::Migrator::up(db, None).await?;
+    }
     info!("Migrate database successfully done.");
     Ok(())
 }

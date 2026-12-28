@@ -47,3 +47,30 @@ impl MigratorTrait for Migrator {
         all
     }
 }
+
+/// Whether a migration changes ZoneMinder's tables (a mirror of one of its own
+/// updates) rather than creating one of zm-api's.
+fn is_mirror(name: &str) -> bool {
+    name.starts_with("zm_")
+}
+
+/// Create zm-api's own tables on a database whose ZoneMinder is older than
+/// this build mirrors. `Migrator::up` would run ZoneMinder's later updates
+/// too, under a ZoneMinder that doesn't expect them. They stay pending until
+/// ZoneMinder has made them itself, when `stamp` records them. Expects the
+/// baseline to be stamped.
+pub async fn create_own_tables(conn: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    let manager = SchemaManager::new(conn);
+    for migration in Migrator::migrations() {
+        let name = migration.name();
+        if name == stamp::BASELINE_VERSION
+            || is_mirror(name)
+            || stamp::migration_recorded(conn, name).await?
+        {
+            continue;
+        }
+        migration.up(&manager).await?;
+        stamp::record_applied(conn, &[name.to_string()]).await?;
+    }
+    Ok(())
+}

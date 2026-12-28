@@ -54,17 +54,20 @@ there instead.
 .B status
 List migrations and whether each has been applied, after a first line that
 says whether the ZoneMinder schema is current for this binary or
-.BR "DB behind binary" ,
-and which command upgrades it. Read-only; safe at any time.
+.B DB older than binary
+(zm-api serves it, without what ZoneMinder added since) or
+.B DB behind binary
+(too old to serve), and what to do about it. Read-only; safe at any time.
 .PP
 When the schema is older than the ZoneMinder version this
 .B zm-api
 mirrors,
 .B zm-api
 does not upgrade it at startup: ZoneMinder's own daemons may still be the older
-version. It answers every API call with 503 and that message, and leaves the
-capture daemons alone, never taking them over, until the schema is upgraded and
-zm-api restarted.
+version. From ZoneMinder 1.39.41 on it creates its own tables, works without the
+settings ZoneMinder added later, and does not take over the capture daemons.
+Below that it answers every API call with 503 and that message, and leaves the
+daemons alone, until the schema is upgraded and zm-api restarted.
 .PP
 The underlying SeaORM CLI accepts further subcommands
 .RB ( down ", " fresh ", " refresh ", " reset ).

@@ -8,6 +8,14 @@ recognisable path forward.
 
 ## [Unreleased]
 
+### Added
+- **zm-api works with ZoneMinder 1.39.41 and newer**, where alpha.3 needed
+  1.39.62. It changes none of ZoneMinder's tables. A setting your version doesn't
+  have yet reads as its default, and changing it is refused with a 400 that names
+  the version it needs. Takeover still needs 1.39.62, and `zm-api-takeover` now
+  checks that before it stops ZoneMinder. See
+  [Upgrading](https://zoneminder.github.io/zm-api/getting-started/upgrading.html#what-an-older-139-does-without).
+
 ## [3.0.0-alpha.3]
 
 **Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2

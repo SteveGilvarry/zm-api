@@ -23,7 +23,6 @@ use sea_orm::entity::prelude::*;
 // `Eq` is deliberately absent: the ObjectDetection*Threshold columns are FLOAT
 // (f32), which is not `Eq`. sea-orm-cli generates this model the same way.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "Monitors")]
 pub struct Model {
     #[sea_orm(column_name = "Id", primary_key)]
     pub id: u32,
@@ -397,4 +396,5 @@ impl Related<super::monitors_permissions::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+// ZoneMinder added columns to this table after 1.39.41; see `util::zm_schema`.
+crate::zm_entity!("Monitors");

@@ -296,3 +296,8 @@ path = "tests/it_sounds.rs"
 [[test]]
 name = "it_config_private"
 path = "tests/it_config_private.rs"
+
+# Which columns ZoneMinder's schema lacks is process-wide too.
+[[test]]
+name = "it_older_zoneminder"
+path = "tests/it_older_zoneminder.rs"

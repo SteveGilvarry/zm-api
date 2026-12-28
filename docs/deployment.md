@@ -25,14 +25,16 @@ for how ZoneMinder, zm-api, and a dashboard fit together.
 
 ## Upgrading an existing ZoneMinder database
 
-zm-api needs the schema of the ZoneMinder version it mirrors
-(`CUTOVER_ZM_VERSION`) or newer. Against an older one it answers 503, changes
-nothing and leaves the daemons alone. Operators upgrade ZoneMinder itself, and
+zm-api mirrors one ZoneMinder version (`CUTOVER_ZM_VERSION`) and serves schemas
+back to `MIN_ZM_VERSION`. Between the two it creates its own tables, does without
+the columns listed in `src/util/zm_schema.rs`, and refuses takeover. Against
+anything older it answers 503, changes nothing and leaves the daemons alone. Operators upgrade ZoneMinder itself, and
 zm-api adopts the database at its next start.
 
 | Database | What to do |
 | --- | --- |
-| ZoneMinder in use, older than the mirrored version | Upgrade ZoneMinder |
+| ZoneMinder in use, older than `MIN_ZM_VERSION` | Upgrade ZoneMinder |
+| ZoneMinder in use, between the two | Nothing. Upgrade ZoneMinder for the rest |
 | ZoneMinder database that no older ZoneMinder uses any more | `zm-api-db bridge -u mysql://zmuser:zmpass@localhost/zm` |
 | Fresh / empty | `zm-api-db up -u mysql://...` |
 

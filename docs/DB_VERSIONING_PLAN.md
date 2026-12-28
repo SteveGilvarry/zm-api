@@ -73,7 +73,8 @@ nothing changes for an existing MySQL install.
 4. **Mirroring upstream is the routine.** When upstream ships
    `zm_update-1.39.34.sql`: copy it into `db/legacy/` (raw chain, MySQL
    installs), write `m00000001_39_34_…` (fresh installs, both backends),
-   regenerate entities, run the parity jobs. No baseline regeneration.
+   regenerate entities, list each added column in `src/util/zm_schema.rs` so older
+   ZoneMinders keep working, run the parity jobs. No baseline regeneration.
 
 5. **Postgres is `migrator up -u postgres://…`.** Nothing else. A CI job runs
    it against the Postgres service and checks that every table and column

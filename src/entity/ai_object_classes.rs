@@ -3,7 +3,6 @@
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
-#[sea_orm(table_name = "AI_Object_Classes")]
 pub struct Model {
     #[sea_orm(column_name = "Id", primary_key)]
     pub id: u32,
@@ -39,4 +38,5 @@ impl Related<super::ai_datasets::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+// ZoneMinder added columns to this table after 1.39.41; see `util::zm_schema`.
+crate::zm_entity!("AI_Object_Classes");

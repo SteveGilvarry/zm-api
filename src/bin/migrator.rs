@@ -57,6 +57,8 @@ async fn report_schema(url: &str) {
         };
     match zm_api::migration::schema_check::check(&conn).await {
         Ok(state) => match state.explain() {
+            // zm-api-takeover matches on how these lines open.
+            Some(msg) if state.is_older() => println!("DB older than binary: {msg}"),
             Some(msg) => println!("DB behind binary: {msg}"),
             None => println!("DB schema is current for this binary"),
         },

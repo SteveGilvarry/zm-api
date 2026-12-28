@@ -62,7 +62,8 @@ and restart zm-api first \(em releasing the daemons \(em then enable and start
 .BR zoneminder.service .
 .SS Checks before and after
 Before anything is stopped, the script confirms that zm-api is running in
-passive mode, that it runs as the account ZoneMinder's daemons run as
+passive mode, that ZoneMinder's database is as new as this zm-api needs for
+takeover, that it runs as the account ZoneMinder's daemons run as
 .RB ( ZM_WEB_USER
 in
 .IR /etc/zm/zm.conf ),

@@ -11,6 +11,7 @@ use crate::configure::{self, env::get_env_source, AppConfig};
 use crate::constant::ENV_PREFIX;
 use crate::daemon::DaemonManager;
 use crate::error::{AppError, AppResult};
+use crate::migration::schema_check::SchemaState;
 use crate::ptz::PtzManager;
 use crate::service::search::SearchService;
 use crate::service::synopsis::SynopsisService;
@@ -136,15 +137,25 @@ impl AppState {
         //
         // A ZoneMinder schema older than this build mirrors is not upgraded
         // here: ZoneMinder's own binaries may still be the old version. zm-api
-        // refuses to serve until the operator upgrades it (#147).
-        let schema_behind: Option<Arc<str>> =
-            match crate::migration::schema_check::check(db.as_ref()).await {
-                Ok(state) => state.explain().map(Arc::from),
-                Err(e) => {
-                    tracing::warn!("could not check the ZoneMinder schema version: {e}");
-                    None
-                }
-            };
+        // does without what it lacks, or, when it is too old for that, refuses
+        // to serve until the operator upgrades it (#147).
+        if let Err(e) = crate::util::zm_schema::load(db.as_ref()).await {
+            tracing::warn!("could not look for columns missing from ZoneMinder's schema: {e}");
+        }
+        let schema = match crate::migration::schema_check::check(db.as_ref()).await {
+            Ok(state) => state,
+            Err(e) => {
+                tracing::warn!("could not check the ZoneMinder schema version: {e}");
+                SchemaState::Current
+            }
+        };
+        let schema_behind: Option<Arc<str>> = match &schema {
+            SchemaState::Behind { .. } => schema.explain().map(Arc::from),
+            _ => None,
+        };
+        if let SchemaState::Older { .. } = &schema {
+            tracing::warn!("{}", schema.explain().unwrap_or_default());
+        }
         if let Some(msg) = &schema_behind {
             tracing::error!("{msg}. Until then the API answers 503 and capture is not touched");
         } else if let Err(e) = crate::client::database::migrate_database(db.as_ref()).await {
@@ -297,11 +308,13 @@ impl AppState {
         }
 
         // Initialize daemon manager if enabled
-        let daemon_manager = if config.daemon.enabled && schema_behind.is_some() {
-            // The supervisor's monitor queries would fail on this schema and
-            // capture would stop; leave the daemons alone instead.
+        let daemon_manager = if config.daemon.enabled && schema != SchemaState::Current {
+            // The supervisor's monitor queries would fail on a schema that is
+            // behind and capture would stop. Supervising the daemons of a
+            // ZoneMinder older than the one this build follows is untested.
+            // Leave the daemons alone in both cases.
             tracing::error!(
-                "not taking over ZoneMinder's daemons: the database is behind this build. \
+                "not taking over ZoneMinder's daemons: they need a newer database than this one. \
                  Running capture daemons are left alone; if none are running, \
                  `zm-api-takeover --revert` hands supervision back to ZoneMinder"
             );

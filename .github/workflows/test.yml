@@ -166,6 +166,10 @@ jobs:
           - name: MariaDB 12.3
             image: mariadb:12.3
             health: healthcheck.sh --connect --innodb_initialized
+          # Ubuntu 22.04's.
+          - name: MySQL 8.0
+            image: mysql:8.0
+            health: mysqladmin ping -h 127.0.0.1 -ptest_root_pass
           - name: MySQL 8.4
             image: mysql:8.4
             health: mysqladmin ping -h 127.0.0.1 -ptest_root_pass

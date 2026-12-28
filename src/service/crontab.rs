@@ -26,6 +26,7 @@ use utoipa::ToSchema;
 
 use crate::entity::{cron_jobs, monitor_actions, monitors};
 use crate::server::state::AppState;
+use crate::util::zm_schema;
 
 pub const BEGIN: &str = "# BEGIN ZoneMinder scheduled actions - do not edit, managed by ZoneMinder";
 pub const END: &str = "# END ZoneMinder scheduled actions";
@@ -446,11 +447,15 @@ async fn lines(state: &AppState) -> Result<Vec<String>, sea_orm::DbErr> {
     let mut out = Vec::new();
     let mut elsewhere = 0usize;
 
-    let jobs = cron_jobs::Entity::find()
-        .filter(cron_jobs::Column::Enabled.eq(1))
-        .order_by_asc(cron_jobs::Column::Id)
-        .all(state.db())
-        .await?;
+    let jobs = if zm_schema::require_cron_jobs().is_ok() {
+        cron_jobs::Entity::find()
+            .filter(cron_jobs::Column::Enabled.eq(1))
+            .order_by_asc(cron_jobs::Column::Id)
+            .all(state.db())
+            .await?
+    } else {
+        Vec::new()
+    };
     for job in &jobs {
         // A job naming no server runs on every server.
         if matches!((job.server_id, here), (Some(s), Some(h)) if s != h) {

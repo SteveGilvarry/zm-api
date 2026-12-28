@@ -5,7 +5,7 @@
 
 dropin=/etc/systemd/system/zm-api.service.d/10-account.conf
 
-if has_zoneminder; then
+if has_zoneminder && ! zoneminder_is_older; then
   section "Remove while in takeover mode"
   check "take over first" zm-api-takeover --yes
   check "capturing under zm-api" wait_until 90 capturing
