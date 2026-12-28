@@ -101,19 +101,23 @@ fn mysql(url: &url::Url, sql: &str) {
         .spawn()
         .expect("run the mysql client");
     use std::io::Write;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(sql.as_bytes())
-        .expect("send SQL");
+    // The client stops reading at the first error, so a failed write only says
+    // that there was one. What it was is on stderr.
+    let sent = child.stdin.take().unwrap().write_all(sql.as_bytes());
     let out = child.wait_with_output().expect("mysql client");
     let errors: Vec<_> = String::from_utf8_lossy(&out.stderr)
         .lines()
         .filter(|l| l.starts_with("ERROR") && !l.contains("ERROR 1304"))
         .map(str::to_string)
         .collect();
-    assert!(errors.is_empty(), "loading the test schema: {errors:?}");
+    assert!(
+        errors.is_empty() && sent.is_ok(),
+        "loading the test schema: {sent:?} {errors:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+            .chars()
+            .take(500)
+            .collect::<String>()
+    );
 }
 
 /// A test's own database, dropped with the handle.
