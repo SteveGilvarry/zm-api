@@ -28007,6 +28007,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "The picture's height in pixels. On an `Ffmpeg` monitor, 0 takes the size\nfrom the camera (ZoneMinder 1.39.63); `last_height` then holds it.",
             "minimum": 0
           },
           "host": {
@@ -28682,6 +28683,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "The picture's width in pixels. On an `Ffmpeg` monitor, 0 takes the size\nfrom the camera (ZoneMinder 1.39.63); `last_width` then holds it.",
             "minimum": 0
           },
           "zone_count": {
@@ -33257,6 +33259,8 @@
           "sub_path",
           "width",
           "height",
+          "last_width",
+          "last_height",
           "colours",
           "palette",
           "orientation",
@@ -33596,6 +33600,7 @@
           "height": {
             "type": "integer",
             "format": "int32",
+            "description": "As typed. 0 on an `Ffmpeg` monitor takes the size from the camera.",
             "minimum": 0
           },
           "host": {
@@ -33664,6 +33669,18 @@
           "label_y": {
             "type": "integer",
             "format": "int32",
+            "minimum": 0
+          },
+          "last_height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The last height zmc took from the camera. Read only.",
+            "minimum": 0
+          },
+          "last_width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The last width zmc took from the camera, for a monitor with no typed\nsize. 0 until the camera has been seen. Read only.",
             "minimum": 0
           },
           "latitude": {
@@ -34053,6 +34070,7 @@
           "width": {
             "type": "integer",
             "format": "int32",
+            "description": "As typed. 0 on an `Ffmpeg` monitor takes the size from the camera.",
             "minimum": 0
           },
           "zmnext_available": {
@@ -40409,6 +40427,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "The picture's height in pixels. On an `Ffmpeg` monitor, 0 takes the size\nfrom the camera (ZoneMinder 1.39.63); `last_height` then holds it.",
             "minimum": 0
           },
           "host": {
@@ -41094,6 +41113,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "The picture's width in pixels. On an `Ffmpeg` monitor, 0 takes the size\nfrom the camera (ZoneMinder 1.39.63); `last_width` then holds it.",
             "minimum": 0
           },
           "zone_count": {

@@ -36,7 +36,7 @@ nothing changes for an existing MySQL install.
                 fresh MySQL / Postgres                existing MySQL install
                 ──────────────────────                ──────────────────────
  migrator up:   baseline (= zm_create @ 1.39.1)       migrator bridge:
-                m_1_39_2  … m_1_39_62  (SeaORM,         raw zm_update chain to the
+                m_1_39_2  … m_1_39_63  (SeaORM,         raw zm_update chain to the
                   portable, one per upstream update)    latest vendored version,
                 m2026…_event_synopsis                   then stamp baseline +
                 m2026…_monitor_pipeline                  every m_1_39_x ≤ that version

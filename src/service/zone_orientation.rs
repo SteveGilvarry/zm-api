@@ -54,8 +54,8 @@ fn quarter_turned(o: &Orientation) -> bool {
 }
 
 /// The zone's `Coords` after the monitor goes from `from` to `to`, for a
-/// camera of `width` × `height` (the Monitors row's own Width and Height,
-/// which zmc swaps itself for 90° and 270°). `None` when nothing changes or
+/// camera of `width` × `height` (the size zmc captures at,
+/// which it swaps itself for 90° and 270°). `None` when nothing changes or
 /// the coords don't parse, so the zone is left as it is.
 pub fn reorient(
     coords: &str,
@@ -69,6 +69,9 @@ pub fn reorient(
     }
     let points = crate::service::polygon::parse_coords(coords)?;
     let percent = coords.contains('.');
+    if !percent && (width == 0 || height == 0) {
+        return None; // pixels of a picture of unknown size
+    }
 
     // The picture's far corner, in the zone's units, before and after.
     let extent = |o: &Orientation| -> (f64, f64) {

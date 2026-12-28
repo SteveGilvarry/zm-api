@@ -339,25 +339,22 @@ pub async fn onboard(state: &AppState, req: OnboardRequest) -> AppResult<Monitor
         .or_else(|| result.model.clone())
         .unwrap_or_else(|| "ONVIF Camera".to_string());
 
+    // A profile without a usable size leaves it to the camera, where
+    // ZoneMinder can do that.
+    let pixels = |v: Option<u32>| v.and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0);
+    let (width, height) = match (pixels(profile.width), pixels(profile.height)) {
+        (Some(w), Some(h)) => (w, h),
+        _ if crate::util::zm_schema::require_camera_size().is_ok() => (0, 0),
+        (w, h) => (w.unwrap_or(1), h.unwrap_or(1)),
+    };
+
     let has_creds = !req.username.is_empty();
     let create = CreateMonitorRequest {
         name,
         r#type: MonitorType::Ffmpeg,
         path: Some(stream_uri),
-        width: Some(
-            profile
-                .width
-                .and_then(|w| u16::try_from(w).ok())
-                .filter(|w| *w >= 1)
-                .unwrap_or(1),
-        ),
-        height: Some(
-            profile
-                .height
-                .and_then(|h| u16::try_from(h).ok())
-                .filter(|h| *h >= 1)
-                .unwrap_or(1),
-        ),
+        width: Some(width),
+        height: Some(height),
         storage_id: Some(req.storage_id.filter(|s| *s >= 1).unwrap_or(1)),
         method: Some("rtpRtsp".to_string()),
         onvif_url: Some(req.xaddr.clone()),

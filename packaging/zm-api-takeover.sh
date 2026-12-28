@@ -130,12 +130,12 @@ preflight() {
          "journalctl -u ${ZM_API_SERVICE} -n 50"
   fi
 
-  # zm-api refuses to supervise the daemons of a ZoneMinder older than the one
-  # it follows, so nothing would be recording after the switch.
+  # zm-api refuses to supervise the daemons of a ZoneMinder older than 1.39.62,
+  # so nothing would be recording after the switch.
   local schema
   schema="$(zm-api-db status 2>/dev/null | grep '^DB ' || true)"
   case "$schema" in
-    "DB schema is current"*) pass "ZoneMinder's database is new enough" ;;
+    "DB schema is current"* | "DB new enough"*) pass "ZoneMinder's database is new enough" ;;
     "DB older"* | "DB behind"*) fail "${schema#*: }" ;;
     *) echo "  skip  could not read ZoneMinder's schema version" ;;
   esac
