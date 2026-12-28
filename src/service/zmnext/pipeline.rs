@@ -446,6 +446,8 @@ pub struct MonitorFrame {
     pub width: u32,
     pub height: u32,
     pub plate_dir: PathBuf,
+    /// Where `lpr` keeps its log, for a graph that asks for one.
+    pub plate_log_dir: PathBuf,
     pub snapshot_dir: PathBuf,
     /// The monitor runs a stored graph, not the generated pipeline.
     pub stored: bool,
@@ -511,6 +513,15 @@ pub fn fill_monitor_frame(doc: &mut Value, monitor: &MonitorFrame) {
             "store_snapshot" => set_cfg(node, "root", json!(monitor.snapshot_dir)),
             "motion_pixel_diff" if cfg_value(node, "plate_export") == Some(&json!(true)) => {
                 set_cfg(node, "plate_dir", json!(monitor.plate_dir));
+            }
+            "lpr" => {
+                let log = cfg_value(node, "log_dir") == Some(&json!(true));
+                if let Some(cfg) = node.get_mut("cfg").and_then(Value::as_object_mut) {
+                    cfg.remove("log_dir");
+                }
+                if log {
+                    set_cfg(node, "log_dir", json!(monitor.plate_log_dir));
+                }
             }
             "output_mqtt" => {
                 let name = cfg_value(node, "client_id").and_then(Value::as_str);
@@ -1949,6 +1960,7 @@ mod tests {
             width,
             height,
             plate_dir: "/e/plates/3".into(),
+            plate_log_dir: "/e/plate-log/3".into(),
             snapshot_dir: "/e/snapshots/3".into(),
             stored,
         }
@@ -2039,11 +2051,17 @@ mod tests {
             { "kind": "store_snapshot", "cfg": { "root": "/etc" }, "children": [
                 { "kind": "motion_pixel_diff",
                   "cfg": { "plate_export": true, "plate_dir": "/etc" } } ] },
-            { "kind": "store_snapshot" }
+            { "kind": "store_snapshot" },
+            { "kind": "lpr", "cfg": { "log_dir": true } },
+            { "kind": "lpr", "cfg": { "log_dir": false } },
+            { "kind": "lpr", "cfg": { "log_dir": "/etc" } }
         ] });
         fill_monitor_frame(&mut doc, &frame(640, 480, false));
         assert_eq!(doc["plugins"][0]["cfg"]["root"], "/e/snapshots/3");
         assert_eq!(doc["plugins"][1]["cfg"]["root"], "/e/snapshots/3");
+        assert_eq!(doc["plugins"][2]["cfg"]["log_dir"], "/e/plate-log/3");
+        assert_eq!(doc["plugins"][3]["cfg"], json!({}));
+        assert_eq!(doc["plugins"][4]["cfg"], json!({}));
         assert_eq!(
             doc["plugins"][0]["children"][0]["cfg"]["plate_dir"],
             "/e/plates/3"

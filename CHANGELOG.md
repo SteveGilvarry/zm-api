@@ -20,6 +20,12 @@ recognisable path forward.
   `width` and `height` to 0 on an `Ffmpeg` monitor. The new read-only
   `last_width` and `last_height` hold the size its camera last had, and are 0
   until the camera has been seen. Other types still need a size.
+- zm-next: `GET /api/v3/monitors/{id}/pipeline` has `warnings`. After you change
+  the installed zm-next, they list what it won't take in the saved pipeline,
+  which is kept as it is.
+- zm-next: the number plate stage can keep its log. Set `log_dir` to `true`, and
+  each monitor's log goes in `plate-log/<monitor id>` in its storage. The log
+  holds pictures and plate numbers, so check your local rules first.
 
 ### Changed
 - The database schema follows ZoneMinder 1.39.63 (was 1.39.62). Takeover still

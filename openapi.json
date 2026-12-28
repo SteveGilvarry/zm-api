@@ -33068,6 +33068,13 @@
             "format": "int32",
             "description": "Document/schema version.",
             "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PathError"
+            },
+            "description": "What the zm-next installed here won't take in the stored graph, for\ninstance after an update. The graph is kept as it is. Empty when it fits,\nand on a server that can't run zm-next."
           }
         }
       },

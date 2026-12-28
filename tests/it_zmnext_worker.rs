@@ -1136,10 +1136,16 @@ fn install_plugins(rig: &Rig) {
         "store",
         json!({"x-ui": {"group": "record"}, "properties": {}}),
     );
+    put(
+        "lpr",
+        json!({"x-ui": {"group": "detect"}, "type": "object", "additionalProperties": false,
+            "properties": {"log_dir": {"type": "string", "default": ""},
+                           "keep_days": {"type": "integer", "minimum": 1}}}),
+    );
     put("hello", json!({"properties": {}}));
     std::fs::write(
         plugins.join("manifest.json"),
-        r#"{"version": "0.3.0", "plugins": [{"kind": "hello"}, {"kind": "decode_detect"}, {"kind": "store"}]}"#,
+        r#"{"version": "0.3.0", "plugins": [{"kind": "hello"}, {"kind": "decode_detect"}, {"kind": "lpr"}, {"kind": "store"}]}"#,
     )
     .unwrap();
 }
@@ -1374,6 +1380,74 @@ async fn hardware_the_server_lacks_is_not_offered() {
     rig.finish().await;
 }
 
+/// The operator says whether to log number plates, the server says where.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_plate_log_goes_in_the_monitors_own_folder() {
+    let rig = Rig::new("worker_plate_log", |_| {}).await;
+    install_plugins(&rig);
+    let path = format!("/monitors/{}/pipeline", rig.monitor);
+    let graph = json!({"plugins": [{"kind": "lpr", "cfg": {"log_dir": true, "keep_days": 7}}]});
+    let saved = rig.send(Method::PUT, &path, graph.clone()).await;
+    assert_eq!(saved["graph"], graph, "no path is stored or shown");
+    assert_eq!(saved["warnings"], json!([]));
+
+    rig.enable().await;
+    let pipeline = rig.pipeline(0).await;
+    let stages = pipeline["plugins"][0]["children"].as_array().unwrap();
+    let lpr = stages.iter().find(|n| n["kind"] == "lpr").unwrap();
+    let folder = lpr["cfg"]["log_dir"].as_str().unwrap();
+    let theirs = format!("/plate-log/{}", rig.monitor);
+    assert!(folder.ends_with(&theirs), "{lpr}");
+    rig.finish().await;
+}
+
+/// After a change of zm-next, the pipeline page says what no longer fits. The
+/// graph stays as the operator saved it.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn a_stored_graph_the_new_zm_next_wont_take_is_told() {
+    let rig = Rig::new("worker_misfit", |_| {}).await;
+    install_plugins(&rig);
+    let path = format!("/monitors/{}/pipeline", rig.monitor);
+    let graph = json!({"plugins": [
+        {"kind": "decode_detect", "cfg": {"max_fps": 5}, "children": [
+            {"kind": "lpr", "cfg": {"keep_days": 7}}]}]});
+    let saved = rig.send(Method::PUT, &path, graph.clone()).await;
+    assert_eq!(saved["warnings"], json!([]), "{saved}");
+
+    let plugins = rig.dir.path().join("plugins");
+    std::fs::write(
+        plugins.join("decode_detect/decode_detect.schema.json"),
+        r#"{"type": "object", "additionalProperties": false,
+            "properties": {"model_path": {"type": "string"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("manifest.json"),
+        r#"{"version": "0.4.0", "plugins": [{"kind": "decode_detect"}]}"#,
+    )
+    .unwrap();
+    let now = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(now["graph"], graph);
+    let warnings = now["warnings"].as_array().unwrap();
+    let paths: Vec<_> = warnings
+        .iter()
+        .map(|w| w["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        ["plugins[0].cfg.max_fps", "plugins[0].children[0].kind"],
+        "{now}"
+    );
+
+    // Without zm-next there is nothing for it to fit.
+    std::fs::remove_file(rig.dir.path().join("zm-core")).unwrap();
+    let gone = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(gone["warnings"], json!([]));
+    rig.finish().await;
+}
+
 /// The settings reach the masked pipeline's detector too, those it has, and
 /// choose which of the camera's streams is looked at.
 #[tokio::test]
@@ -1449,7 +1523,7 @@ async fn the_installed_plugins_and_models_are_listed() {
     let body = rig.send(Method::GET, "/zmnext/plugins", json!({})).await;
     assert_eq!(body["zm_next_version"], "0.3.0");
     let plugins = body["plugins"].as_array().unwrap();
-    assert_eq!(plugins.len(), 1, "{body}");
+    assert_eq!(plugins.len(), 2, "{body}");
     assert_eq!(plugins[0]["kind"], "decode_detect");
     assert_eq!(plugins[0]["version"], "1.0.0");
     let settings = &plugins[0]["schema"]["properties"];
@@ -1458,6 +1532,9 @@ async fn the_installed_plugins_and_models_are_listed() {
         json!({"type": "number", "minimum": 0, "maximum": 1, "$comment": "kept"})
     );
     assert_eq!(settings["decode_path"]["x-server"], true, "it is refused");
+    let log = &plugins[1]["schema"]["properties"]["log_dir"];
+    assert_eq!(log["type"], "boolean", "{log}");
+    assert!(log.get("x-server").is_none(), "{log}");
 
     let body = rig.send(Method::GET, "/zmnext/models", json!({})).await;
     let list = body["models"].as_array().unwrap();

@@ -13,7 +13,11 @@ use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
+use crate::service::zmnext::control::{validate_graph_with_schemas, PathError, SecretRule};
 use crate::service::zmnext::{detection::Detection, graph, installed, models::Models, pipeline};
+
+/// Kind to schema for each plugin, and where the schemas came from.
+type Schemas = (std::collections::BTreeMap<String, Value>, String);
 
 /// Fetch a monitor's processing graph: the stored one, or the one made from its
 /// settings. 404 if the monitor is unknown or the caller may not see it.
@@ -74,7 +78,45 @@ async fn stored_response(
 ) -> AppResult<MonitorPipelineResponse> {
     let mut response = MonitorPipelineResponse::from(row);
     models(state).await?.name_paths(&mut response.graph);
+    if available(state).is_ok() {
+        response.warnings = misfits(state, &response.graph).await?;
+    }
     Ok(response)
+}
+
+/// What the installed zm-next won't take in a stored graph. zm-api leaves some
+/// old settings out when it runs one, so the rest is checked without them, and
+/// the first of them is reported too.
+async fn misfits(state: &AppState, stored: &Value) -> AppResult<Vec<PathError>> {
+    let mut runs = stored.clone();
+    graph::prepare_stored(&mut runs);
+    let schemas = installed_schemas(state).map(|s| offered(state, s));
+    let mut found = problems(state, &runs, schemas.as_ref()).await?;
+    if let Err(message) = graph::validate_graph(stored) {
+        if !found.iter().any(|known| known.message == message) {
+            found.insert(0, PathError::new("", message));
+        }
+    }
+    Ok(found)
+}
+
+/// What is wrong with a graph, by zm-api's rules, its models, and `schemas`.
+async fn problems(
+    state: &AppState,
+    graph_doc: &Value,
+    schemas: Option<&Schemas>,
+) -> AppResult<Vec<PathError>> {
+    let checked = match graph::validate_graph(graph_doc) {
+        Ok(()) => with_models(state, graph_doc).await?,
+        Err(message) => Err(message),
+    };
+    Ok(match (checked, schemas) {
+        (Err(message), _) => vec![PathError::new("", message)],
+        (Ok(_), None) => vec![],
+        (Ok(graph), Some((schemas, _))) => {
+            validate_graph_with_schemas(&graph, schemas, SecretRule::LiteralOrReference)
+        }
+    })
 }
 
 pub(super) async fn models(state: &AppState) -> AppResult<Models> {
@@ -96,11 +138,8 @@ pub async fn replace(
         .await?
         .map_err(AppError::BadRequestError)?;
     if let Some((schemas, _)) = worker_schemas(state, monitor_id).await {
-        let errors = crate::service::zmnext::control::validate_graph_with_schemas(
-            &with_models,
-            &schemas,
-            crate::service::zmnext::control::SecretRule::LiteralOrReference,
-        );
+        let errors =
+            validate_graph_with_schemas(&with_models, &schemas, SecretRule::LiteralOrReference);
         if !errors.is_empty() {
             return Err(invalid_pipeline(
                 "the graph doesn't match the worker's plugin schemas",
@@ -144,7 +183,7 @@ pub async fn replace(
     }
     crate::service::zmnext::secrets::prune_secrets(state.db(), monitor_id, Some(&graph_doc))
         .await?;
-    Ok(MonitorPipelineResponse::from(row))
+    stored_response(state, row).await
 }
 
 /// Remove a monitor's stored graph (reverts it to the default generated
@@ -354,38 +393,16 @@ pub async fn validate(
 ) -> AppResult<crate::dto::response::monitor_pipeline::PipelineValidationResponse> {
     use crate::dto::response::monitor_pipeline::PipelineValidationResponse;
     crate::service::monitor::get_by_id(state, monitor_id, scope).await?;
-    let checked = match graph::validate_graph(graph_doc) {
-        Ok(()) => with_models(state, graph_doc).await?,
-        Err(message) => Err(message),
-    };
-    let with_models = match checked {
-        Ok(graph) => graph,
-        Err(message) => {
-            return Ok(PipelineValidationResponse {
-                valid: false,
-                checked_against: "builtin".into(),
-                errors: vec![crate::service::zmnext::control::PathError {
-                    path: String::new(),
-                    message,
-                }],
-            })
-        }
-    };
-    let Some((schemas, source)) = worker_schemas(state, monitor_id).await else {
-        return Ok(PipelineValidationResponse {
-            valid: true,
-            checked_against: "builtin".into(),
-            errors: vec![],
-        });
-    };
-    let errors = crate::service::zmnext::control::validate_graph_with_schemas(
-        &with_models,
-        &schemas,
-        crate::service::zmnext::control::SecretRule::LiteralOrReference,
-    );
+    let schemas = worker_schemas(state, monitor_id).await;
+    let errors = problems(state, graph_doc, schemas.as_ref()).await?;
+    // An error with no path is from zm-api's rules, before the schemas.
+    let builtin = errors.iter().any(|e| e.path.is_empty());
     Ok(PipelineValidationResponse {
         valid: errors.is_empty(),
-        checked_against: source,
+        checked_against: match schemas {
+            Some((_, source)) if !builtin => source,
+            _ => "builtin".into(),
+        },
         errors,
     })
 }
@@ -413,24 +430,34 @@ async fn control_hello(
         .filter(|h| h.protocol.control >= 1 && h.control_peer)
 }
 
-/// Leave out of `decode_detect`'s schema the hardware this server can't use.
-pub(super) fn limit_hardware(state: &AppState, schema: &mut Value) {
-    installed::limit_hardware(
-        schema,
-        state
-            .source_router
-            .as_ref()
-            .and_then(|r| r.hw_backends())
-            .as_deref(),
-        state.config.zmnext.share_inference.enabled,
-    );
+/// Change a plugin's schema to what a graph may say here: only the hardware this
+/// server can use, and a switch where zm-next takes a folder for its log.
+pub(super) fn as_offered(state: &AppState, kind: &str, schema: &mut Value) {
+    match kind {
+        "decode_detect" => installed::limit_hardware(
+            schema,
+            state
+                .source_router
+                .as_ref()
+                .and_then(|r| r.hw_backends())
+                .as_deref(),
+            state.config.zmnext.share_inference.enabled,
+        ),
+        "lpr" => installed::switch_plate_log(schema),
+        _ => {}
+    }
+}
+
+fn offered(state: &AppState, (mut schemas, source): Schemas) -> Schemas {
+    for (kind, schema) in &mut schemas {
+        as_offered(state, kind, schema);
+    }
+    (schemas, source)
 }
 
 /// The plugin schemas installed beside the worker, for a monitor whose worker
 /// isn't there to ask.
-fn installed_schemas(
-    state: &AppState,
-) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
+fn installed_schemas(state: &AppState) -> Option<Schemas> {
     let (worker, _) = state.daemon_manager.as_ref()?.zmcore_installed()?;
     let schemas = installed::schemas(&worker);
     let source = match installed::version(&worker) {
@@ -443,21 +470,11 @@ fn installed_schemas(
 /// The worker's plugin schemas and where they came from: the worker itself, or
 /// else the files it was installed with. `None` when neither has them (zmc, or
 /// an older zm-next).
-async fn worker_schemas(
-    state: &AppState,
-    monitor_id: u32,
-) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
-    let (mut schemas, source) = unlimited_schemas(state, monitor_id).await?;
-    if let Some(schema) = schemas.get_mut("decode_detect") {
-        limit_hardware(state, schema);
-    }
-    Some((schemas, source))
+async fn worker_schemas(state: &AppState, monitor_id: u32) -> Option<Schemas> {
+    Some(offered(state, own_schemas(state, monitor_id).await?))
 }
 
-async fn unlimited_schemas(
-    state: &AppState,
-    monitor_id: u32,
-) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
+async fn own_schemas(state: &AppState, monitor_id: u32) -> Option<Schemas> {
     let Some(hello) = control_hello(state, monitor_id).await else {
         return installed_schemas(state);
     };
