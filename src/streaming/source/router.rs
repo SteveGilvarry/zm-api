@@ -1426,6 +1426,16 @@ impl SourceRouter {
         hello
     }
 
+    /// The hardware zm-next is built for here (`cuda`, `vaapi`, …), as one of its
+    /// workers says. `None` when none that says so is connected.
+    pub fn hw_backends(&self) -> Option<Vec<String>> {
+        self.active_sources.iter().find_map(|source| {
+            let hello = source.hello_rx.borrow();
+            let backends = hello.as_ref()?.1.hw.get("backends")?.clone();
+            serde_json::from_value(backends).ok()
+        })
+    }
+
     /// Wait up to `timeout` for the monitor's connection to send a hello.
     /// `None` means an older worker (or zmc) that never will.
     pub async fn wait_for_worker_hello(

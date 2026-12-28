@@ -408,6 +408,19 @@ async fn control_hello(
         .filter(|h| h.protocol.control >= 1 && h.control_peer)
 }
 
+/// Leave out of `decode_detect`'s schema the hardware this server can't use.
+pub(super) fn limit_hardware(state: &AppState, schema: &mut Value) {
+    installed::limit_hardware(
+        schema,
+        state
+            .source_router
+            .as_ref()
+            .and_then(|r| r.hw_backends())
+            .as_deref(),
+        state.config.zmnext.share_inference.enabled,
+    );
+}
+
 /// The plugin schemas installed beside the worker, for a monitor whose worker
 /// isn't there to ask.
 fn installed_schemas(
@@ -426,6 +439,17 @@ fn installed_schemas(
 /// else the files it was installed with. `None` when neither has them (zmc, or
 /// an older zm-next).
 async fn worker_schemas(
+    state: &AppState,
+    monitor_id: u32,
+) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
+    let (mut schemas, source) = unlimited_schemas(state, monitor_id).await?;
+    if let Some(schema) = schemas.get_mut("decode_detect") {
+        limit_hardware(state, schema);
+    }
+    Some((schemas, source))
+}
+
+async fn unlimited_schemas(
     state: &AppState,
     monitor_id: u32,
 ) -> Option<(std::collections::BTreeMap<String, Value>, String)> {
@@ -544,22 +568,19 @@ async fn apply_or_log(state: &AppState, monitor_id: u32) {
     }
 }
 
-/// Best-effort: restart the monitor's worker so a graph change is applied now.
-/// Never fails the request — the change is already persisted and applies on the
-/// next (re)start regardless.
+/// Best-effort: restart the monitor's worker so a graph change is applied now,
+/// or leave it stopped if the monitor is switched off. Never fails the request —
+/// the change is already persisted and applies on the next (re)start regardless.
 pub(super) async fn reload_worker(state: &AppState, monitor_id: u32) {
-    if let Some(mgr) = &state.daemon_manager {
-        match mgr.restart_monitor(monitor_id).await {
-            Ok(resp) if !resp.success => tracing::warn!(
-                "monitor {monitor_id} pipeline graph saved; worker restart refused \
-                 (applies on next start): {}",
-                resp.message
-            ),
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                "monitor {monitor_id} pipeline graph saved; worker restart failed \
-                 (applies on next start): {e}"
-            ),
-        }
+    if state.daemon_manager.is_none() {
+        return;
+    }
+    match repo::monitors::find_by_id(state.db(), monitor_id).await {
+        Ok(Some(monitor)) => super::monitor_daemons::updated(state, &monitor, &monitor).await,
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            "monitor {monitor_id}: its pipeline is saved, but it couldn't be restarted \
+             (applies on next start): {e}"
+        ),
     }
 }

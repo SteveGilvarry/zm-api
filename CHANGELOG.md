@@ -30,6 +30,11 @@ recognisable path forward.
 ### Fixed
 - Event search no longer returns or counts deleted events, and the descriptions
   it kept of them are removed within an hour.
+- zm-next: `hw` only takes hardware the server can use. Before, a wrong choice was
+  saved and the monitor detected nothing. `GET /api/v3/zmnext/plugins` lists the
+  choices that are left. `cpu` needs shared inference.
+- zm-next: moving a switched-off monitor to or from zm-next, or saving its
+  pipeline, no longer starts its capture for a few seconds.
 
 ## [3.0.0-alpha.3]
 

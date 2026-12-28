@@ -80,6 +80,27 @@ pub fn schemas(worker: &Path) -> BTreeMap<String, Value> {
         .collect()
 }
 
+/// Leave out of the `decode_detect` schema's hardware choices the ones this
+/// server can't use: zm-next's schema lists every one it knows, and a detector
+/// given another runs without detecting anything. `built_for` is what a worker
+/// here says it was built for, `None` when none has said. `shared_inference`:
+/// detectors here use `zm-infer`, which `cpu` needs.
+pub fn limit_hardware(schema: &mut Value, built_for: Option<&[String]>, shared_inference: bool) {
+    let Some(choices) = schema
+        .pointer_mut("/properties/hw/enum")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    choices.retain(|choice| match (choice.as_str(), built_for) {
+        (Some("auto"), _) => true,
+        (Some("cpu"), _) => shared_inference,
+        (Some(hw), Some(built_for)) => built_for.iter().any(|b| b == hw),
+        (Some(hw), None) => (hw == "metal") == cfg!(target_os = "macos"),
+        (None, _) => true,
+    });
+}
+
 /// zm-next's version, if its manifest gives one.
 pub fn version(worker: &Path) -> Option<String> {
     Some(manifest(worker)?["version"].as_str()?.to_string())
@@ -89,6 +110,31 @@ pub fn version(worker: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hardware_choices_are_the_ones_this_server_can_use() {
+        let left = |built_for: Option<&[&str]>, shared| {
+            let mut schema = json!({"properties": {
+                "hw": {"enum": ["auto", "cpu", "cuda", "metal", "vaapi"]}}});
+            let built_for: Option<Vec<String>> =
+                built_for.map(|b| b.iter().map(|s| s.to_string()).collect());
+            limit_hardware(&mut schema, built_for.as_deref(), shared);
+            schema["properties"]["hw"]["enum"].clone()
+        };
+        assert_eq!(left(Some(&["vaapi"]), false), json!(["auto", "vaapi"]));
+        assert_eq!(left(Some(&["cuda"]), true), json!(["auto", "cpu", "cuda"]));
+        assert_eq!(left(Some(&[]), false), json!(["auto"]));
+        let unasked = if cfg!(target_os = "macos") {
+            json!(["auto", "metal"])
+        } else {
+            json!(["auto", "cuda", "vaapi"])
+        };
+        assert_eq!(left(None, false), unasked);
+
+        let mut other = json!({"properties": {"hw": {"type": "string"}}});
+        limit_hardware(&mut other, None, false);
+        assert_eq!(other, json!({"properties": {"hw": {"type": "string"}}}));
+    }
 
     #[test]
     fn reads_the_plugins_beside_the_worker() {
