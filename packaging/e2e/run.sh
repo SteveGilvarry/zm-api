@@ -32,6 +32,12 @@
 #   --keep            leave the container running afterwards, for a shell:
 #                       docker exec -it zm-api-e2e-<distro> bash
 #
+# Env:
+#   E2E_ZM_VERSION    on Debian and Ubuntu, the ZoneMinder package version to
+#                     test against instead of the newest. zmrepo keeps builds
+#                     about six weeks:
+#                       https://zmrepo.zoneminder.com/debian/master/<codename>/
+#
 # Logs land in target/e2e/<distro>/logs/.
 #
 set -euo pipefail
@@ -170,6 +176,7 @@ docker run -d --name "$name" \
   -v "$pkg_dir":/pkg:ro \
   -v "$logs":/artifacts \
   -e E2E_DISTRO="$distro" -e E2E_FAMILY="$E2E_FAMILY" -e E2E_ZM="$E2E_ZM" \
+  -e E2E_ZM_VERSION="${E2E_ZM_VERSION:-}" \
   -e E2E_WEB_USER="$E2E_WEB_USER" -e E2E_WEB_GROUP="$E2E_WEB_GROUP" \
   "$image" >/dev/null
 

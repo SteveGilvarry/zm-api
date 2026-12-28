@@ -27,7 +27,7 @@ From 1.39.41 up to 1.39.61 zm-api works in passive mode, without the
 ## Packages
 
 ```bash
-# One .deb per release: ubuntu-26.04, ubuntu-24.04, debian-13 (Raspberry Pi OS uses debian-13)
+# One .deb per release: ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, debian-13 (Raspberry Pi OS uses debian-13)
 sudo apt install ./zm-api_*_debian-13_arm64.deb
 sudo dnf install zm-api-*.rpm    # Fedora 45
 sudo zypper install zm-api-*.rpm # openSUSE

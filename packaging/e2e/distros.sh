@@ -25,6 +25,9 @@ e2e_distro() {
     ubuntu-24.04)
       E2E_IMAGE=ubuntu:24.04 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
       E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
+    ubuntu-22.04)
+      E2E_IMAGE=ubuntu:22.04 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
+      E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
     debian-13)
       E2E_IMAGE=debian:13 E2E_FAMILY=deb E2E_ZM=zmrepo-deb
       E2E_WEB_USER=www-data E2E_WEB_GROUP=www-data ;;
@@ -53,5 +56,5 @@ e2e_distro() {
 }
 
 e2e_distros() {
-  echo "ubuntu-26.04 ubuntu-24.04 debian-13 rocky-10 rocky-9 fedora-45 opensuse-tumbleweed arch"
+  echo "ubuntu-26.04 ubuntu-24.04 ubuntu-22.04 debian-13 rocky-10 rocky-9 fedora-45 opensuse-tumbleweed arch"
 }

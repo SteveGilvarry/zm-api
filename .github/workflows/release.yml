@@ -44,6 +44,8 @@ jobs:
           - { distro: ubuntu-26.04, arch: arm64, runner: ubuntu-24.04-arm }
           - { distro: ubuntu-24.04, arch: amd64, runner: ubuntu-24.04 }
           - { distro: ubuntu-24.04, arch: arm64, runner: ubuntu-24.04-arm }
+          - { distro: ubuntu-22.04, arch: amd64, runner: ubuntu-24.04 }
+          - { distro: ubuntu-22.04, arch: arm64, runner: ubuntu-24.04-arm }
           - { distro: debian-13, arch: amd64, runner: ubuntu-24.04 }
           - { distro: debian-13, arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
@@ -255,6 +257,8 @@ jobs:
           - { distro: ubuntu-26.04, arch: arm64, runner: ubuntu-24.04-arm, artifact: deb-ubuntu-26.04-arm64 }
           - { distro: ubuntu-24.04, arch: amd64, runner: ubuntu-24.04, artifact: deb-ubuntu-24.04-amd64 }
           - { distro: ubuntu-24.04, arch: arm64, runner: ubuntu-24.04-arm, artifact: deb-ubuntu-24.04-arm64 }
+          - { distro: ubuntu-22.04, arch: amd64, runner: ubuntu-24.04, artifact: deb-ubuntu-22.04-amd64 }
+          - { distro: ubuntu-22.04, arch: arm64, runner: ubuntu-24.04-arm, artifact: deb-ubuntu-22.04-arm64 }
           - { distro: debian-13, arch: amd64, runner: ubuntu-24.04, artifact: deb-debian-13-amd64 }
           - { distro: debian-13, arch: arm64, runner: ubuntu-24.04-arm, artifact: deb-debian-13-arm64 }
           - { distro: fedora-45, arch: amd64, runner: ubuntu-24.04, artifact: rpm-fedora }
