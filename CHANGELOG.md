@@ -26,6 +26,8 @@ zm-api starts in passive mode, so it leaves a running ZoneMinder's daemons alone
   register that model under `/api/v3/ai/models` and enable it before you upgrade.
   Its file has to be in the models directory. The configured model needs nothing.
   Otherwise the monitor runs the default pipeline until the model is registered.
+- **On Arch**, `pacman -U` warns that it is downgrading. Go ahead: alpha.1 and
+  alpha.2 were numbered in a way pacman takes for newer than 3.0.0 itself.
 - **If you use zm-next**, update it too. Detector settings, frame rates and
   detection on the sub stream need a version from 26 December 2026 or later.
 - **If a client deletes archived events**, it now has to unarchive them first.

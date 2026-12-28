@@ -193,7 +193,8 @@ lineage and uses SemVer pre-releases while it stabilises:
   - Debian: cargo-deb maps `-alpha.1` → `~alpha.1` automatically.
   - RPM (`packaging/rpm/zm-api.spec`): `Release: 0.3.alpha3%{?dist}` (set back to
     `1%{?dist}` for stable).
-  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0~alpha3`, git tag in `_pkgtag`.
+  - Arch (`packaging/arch/PKGBUILD`): `pkgver=3.0.0alpha3`, git tag in `_pkgtag`.
+    No `~`: pacman sorts it after the stable release.
 - **Bumping the version** touches four spots, kept in sync by hand: `Cargo.toml`,
   the spec `Version`/`Release` + changelog, and the PKGBUILD `pkgver`/`_pkgtag`.
 
