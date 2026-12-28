@@ -326,8 +326,14 @@ pub(super) fn check(
     ) {
         let props = s.get("properties").and_then(Value::as_object);
         if let Some(required) = s.get("required").and_then(Value::as_array) {
+            // What zm-api sets itself isn't there yet.
+            let by_server = |key: &str| {
+                props
+                    .and_then(|p| p.get(key))
+                    .is_some_and(|rules| rules["x-server"] == true)
+            };
             for key in required.iter().filter_map(Value::as_str) {
-                if !obj.contains_key(key) {
+                if !obj.contains_key(key) && !by_server(key) {
                     errors.push(PathError::new(format!("{path}.{key}"), "is required"));
                 }
             }
@@ -701,6 +707,41 @@ mod tests {
             }}),
         );
         m
+    }
+
+    /// zm-api sets some required settings itself once a graph is accepted, so a
+    /// graph without them is fine. The generated synopsis graph is one.
+    #[test]
+    fn settings_the_server_fills_in_may_be_left_out() {
+        use crate::service::zmnext::pipeline::{default_processing_graph, Analysis};
+        let open = json!({"type": "object"});
+        let mut schemas: BTreeMap<String, Value> = ["decode_detect", "decode_ffmpeg"]
+            .iter()
+            .chain(&["motion_pixel_diff", "detect_seg", "tracker"])
+            .map(|kind| (kind.to_string(), open.clone()))
+            .collect();
+        let review = json!({"type": "object", "required": ["monitor_id", "frame_width"],
+            "properties": {"monitor_id": {"type": "integer"},
+                           "frame_width": {"type": "integer", "x-server": true}}});
+        schemas.insert("review_export".into(), review);
+        let mut graph = default_processing_graph(&Default::default(), Analysis::Synopsis);
+        let errors =
+            |g: &Value| validate_graph_with_schemas(g, &schemas, SecretRule::LiteralOrReference);
+        assert_eq!(errors(&graph), []);
+
+        let stages = graph["plugins"].as_array_mut().unwrap();
+        let review = stages
+            .iter_mut()
+            .find_map(|s| {
+                s["children"]
+                    .get_mut(0)
+                    .filter(|c| c["kind"] == "review_export")
+            })
+            .unwrap();
+        review["cfg"] = json!({});
+        let found = errors(&graph);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].path.ends_with(".cfg.monitor_id"), "{found:?}");
     }
 
     /// The configure pipeline from the doc's "Configure" example.

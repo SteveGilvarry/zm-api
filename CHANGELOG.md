@@ -38,6 +38,8 @@ recognisable path forward.
 - zm-next: `GET /api/v3/monitors/{id}/pipeline` on a monitor with no pipeline of
   its own includes the monitor's detection settings and the stream it detects on.
   Saving that pipeline used to lose them.
+- zm-next: the pipeline of a monitor with the synopsis on can be saved. It was
+  refused for not having a picture size, which zm-api fills in itself.
 - zm-next: stages in a saved pipeline that work on pictures, such as pose
   detection and snapshots, are told the picture size. Without it they did nothing.
 - zm-next: each monitor connects to the MQTT broker under its own name,

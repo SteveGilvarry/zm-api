@@ -498,7 +498,9 @@ pub fn fill_monitor_frame(doc: &mut Value, monitor: &MonitorFrame) {
         let is_unset = |node: &Value, key: &str| {
             !cfg_value(node, key).is_some_and(|v| v.as_u64().unwrap_or(0) > 0)
         };
-        if let Some((width, height)) = size.filter(|_| needs_size(&kind, monitor.stored)) {
+        // The one stage zm-next won't start without a size. 0: not known.
+        let size_or_none = size.or((kind == "review_export").then_some((0, 0)));
+        if let Some((width, height)) = size_or_none.filter(|_| needs_size(&kind, monitor.stored)) {
             for (key, side) in [("frame_width", width), ("frame_height", height)] {
                 if is_unset(node, key) {
                     set_cfg(node, key, json!(side));
@@ -2021,10 +2023,13 @@ mod tests {
         assert_eq!(motion["frame_height"], 1080);
         assert_eq!(motion["plate_dir"], "/e/plates/3");
 
-        // Unknown size: nothing set.
-        let mut doc = json!({ "plugins": [ { "kind": "review_export", "cfg": {} } ] });
+        // Unknown size: nothing set, except where zm-next requires a number.
+        let mut doc = json!({ "plugins": [
+            { "kind": "review_export", "cfg": {} }, { "kind": "motion_pixel_diff" } ] });
         fill_monitor_frame(&mut doc, &frame(0, 0, false));
-        assert!(doc["plugins"][0]["cfg"].get("frame_width").is_none());
+        assert_eq!(doc["plugins"][0]["cfg"]["frame_width"], 0);
+        assert_eq!(doc["plugins"][0]["cfg"]["frame_height"], 0);
+        assert!(doc["plugins"][1].pointer("/cfg/frame_width").is_none());
     }
 
     /// Where a worker writes images is the server's choice, not the graph's.
