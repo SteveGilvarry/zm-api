@@ -19,6 +19,11 @@ pub struct MonitorPipelineResponse {
     /// makes from its settings. Its zones are added when the worker starts.
     #[serde(default = "stored_by_default")]
     pub stored: bool,
+    /// What the zm-next installed here won't take in the stored graph, for
+    /// instance after an update. The graph is kept as it is. Empty when it fits,
+    /// and on a server that can't run zm-next.
+    #[serde(default)]
+    pub warnings: Vec<crate::service::zmnext::control::PathError>,
     /// RFC 3339 timestamps.
     pub created_at: String,
     pub updated_at: String,
@@ -37,6 +42,7 @@ impl MonitorPipelineResponse {
             version: 1,
             graph,
             stored: false,
+            warnings: vec![],
             created_at: now.clone(),
             updated_at: now,
         }
@@ -58,6 +64,7 @@ impl From<monitor_pipeline::Model> for MonitorPipelineResponse {
             version: m.version,
             graph,
             stored: true,
+            warnings: vec![],
             created_at: rfc3339(m.created_at),
             updated_at: rfc3339(m.updated_at),
         }

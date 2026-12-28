@@ -85,8 +85,11 @@ const SERVER_PATH_KEYS: &[(&str, &str)] = &[
     ("decode_detect", "decode_path"),
     ("store_snapshot", "root"),
     ("motion_pixel_diff", "plate_dir"),
-    ("lpr", "log_dir"),
 ];
+
+/// zm-next takes a folder for the `lpr` log. A graph only says whether to keep
+/// one, `true` or `false`: the server chooses where.
+pub(super) const LPR_LOG: (&str, &str) = ("lpr", "log_dir");
 
 /// `(kind, key)` settings naming a host the worker connects to. One on this
 /// server or the LAN is normal, a cloud metadata service never is.
@@ -379,6 +382,7 @@ const CFG_KEYS: &[(&str, &[&str])] = &[
             "formats",
             "watchlist",
             "conf_threshold",
+            "log_dir",
             "keep_days",
             "allow_unmasked",
             "frame_width",
@@ -551,8 +555,9 @@ pub fn prepare_stored(doc: &mut Value) {
             }
         }
         if let Some(cfg) = node.get_mut("cfg").and_then(Value::as_object_mut) {
-            cfg.retain(|key, _| {
-                let known = known_cfg_key(&kind, key);
+            cfg.retain(|key, value| {
+                let known = known_cfg_key(&kind, key)
+                    && ((kind.as_str(), key.as_str()) != LPR_LOG || value.is_boolean());
                 if !known {
                     tracing::warn!("stored pipeline: leaving out `{kind}` setting {key:?}");
                 }
@@ -638,6 +643,11 @@ fn validate_node(node: &Value) -> Result<(), String> {
             if SERVER_PATH_KEYS.contains(&(kind, key.as_str())) {
                 return Err(format!(
                     "`{kind}` cfg may not contain `{key}`: the server sets it"
+                ));
+            }
+            if (kind, key.as_str()) == LPR_LOG && !value.is_boolean() {
+                return Err(format!(
+                    "`{kind}` `{key}` must be true or false: the server chooses the folder"
                 ));
             }
             if DESTINATION_HOST_KEYS.contains(&(kind, key.as_str()))
@@ -883,6 +893,20 @@ mod tests {
             let err = one(json!({ "kind": kind, "cfg": { *key: "/srv/x" } })).unwrap_err();
             assert!(err.contains(key), "{err}");
         }
+    }
+
+    /// Whether to log number plates is the graph's choice, where isn't.
+    #[test]
+    fn the_plate_log_is_a_switch() {
+        for on in [true, false] {
+            assert!(one(json!({ "kind": "lpr", "cfg": { "log_dir": on } })).is_ok());
+        }
+        let folder = json!({ "kind": "lpr", "cfg": { "log_dir": "/etc", "keep_days": 3 } });
+        let err = one(folder.clone()).unwrap_err();
+        assert!(err.contains("true or false"), "{err}");
+        let mut old = json!({ "plugins": [folder] });
+        prepare_stored(&mut old);
+        assert_eq!(old["plugins"][0]["cfg"], json!({ "keep_days": 3 }));
     }
 
     /// A graph saved before those keys were refused still runs, without them.

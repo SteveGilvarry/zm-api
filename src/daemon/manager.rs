@@ -2523,6 +2523,7 @@ impl DaemonManager {
                 width,
                 height,
                 plate_dir: events_root.join("plates").join(monitor_id.to_string()),
+                plate_log_dir: events_root.join("plate-log").join(monitor_id.to_string()),
                 snapshot_dir: events_root.join("snapshots").join(monitor_id.to_string()),
                 stored: own_graph,
             },

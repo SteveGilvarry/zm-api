@@ -101,6 +101,20 @@ pub fn limit_hardware(schema: &mut Value, built_for: Option<&[String]>, shared_i
     });
 }
 
+/// Make the `lpr` schema's log folder a switch, as a graph gives it.
+pub fn switch_plate_log(schema: &mut Value) {
+    if let Some(setting) = schema.pointer_mut("/properties/log_dir") {
+        *setting = serde_json::json!({
+            "type": "boolean",
+            "title": "Keep a log",
+            "default": false,
+            "description": "Keeps a daily list of vehicles on the server, with pictures of the \
+                plate. Check your local rules before you store other people's plates.",
+            "x-advanced": true,
+        });
+    }
+}
+
 /// zm-next's version, if its manifest gives one.
 pub fn version(worker: &Path) -> Option<String> {
     Some(manifest(worker)?["version"].as_str()?.to_string())
