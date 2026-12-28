@@ -16,6 +16,16 @@ recognisable path forward.
   the version it needs. Takeover still needs 1.39.62, and `zm-api-takeover` now
   checks that before it stops ZoneMinder. See
   [Upgrading](https://zoneminder.github.io/zm-api/getting-started/upgrading.html#what-an-older-139-does-without).
+- **A monitor can take its size from the camera** (ZoneMinder 1.39.63). Set
+  `width` and `height` to 0 on an `Ffmpeg` monitor. The new read-only
+  `last_width` and `last_height` hold the size its camera last had, and are 0
+  until the camera has been seen. Other types still need a size.
+
+### Changed
+- The database schema follows ZoneMinder 1.39.63 (was 1.39.62). Takeover still
+  works from 1.39.62.
+- In takeover mode, zm-api no longer restarts a `zmc` that waits for an offline
+  camera to give it a size.
 
 ### Fixed
 - Event search no longer returns or counts deleted events, and the descriptions

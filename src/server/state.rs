@@ -308,10 +308,10 @@ impl AppState {
         }
 
         // Initialize daemon manager if enabled
-        let daemon_manager = if config.daemon.enabled && schema != SchemaState::Current {
+        let daemon_manager = if config.daemon.enabled && !schema.allows_takeover() {
             // The supervisor's monitor queries would fail on a schema that is
             // behind and capture would stop. Supervising the daemons of a
-            // ZoneMinder older than the one this build follows is untested.
+            // ZoneMinder older than TAKEOVER_ZM_VERSION is untested.
             // Leave the daemons alone in both cases.
             tracing::error!(
                 "not taking over ZoneMinder's daemons: they need a newer database than this one. \

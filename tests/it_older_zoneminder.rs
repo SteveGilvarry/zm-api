@@ -18,7 +18,7 @@ use zm_api::util::zm_schema;
 
 /// The oldest schema served, as `1.39.<patch>`.
 const OLDEST: u32 = 41;
-const NEWEST: u32 = 62;
+const NEWEST: u32 = 63;
 
 /// What the process lacks is one global, so the tests take turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -170,6 +170,19 @@ async fn everything_added_since_the_oldest_schema_is_listed() {
     assert_eq!(added, listed);
 }
 
+/// Mirroring a newer ZoneMinder must not refuse takeover to one that had it.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn takeover_works_a_little_behind_the_newest() {
+    let _turn = TURN.lock().await;
+    for (patch, allowed) in [(61, false), (62, true)] {
+        let iso = IsolatedDb::create_at(patch).await;
+        let state = check(&iso.connect().await).await.unwrap();
+        assert!(state.is_older(), "{state:?}");
+        assert_eq!(state.allows_takeover(), allowed, "1.39.{patch}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the test database (APP_PROFILE=test-db)"]
 async fn a_schema_too_old_to_serve_is_behind() {
@@ -218,6 +231,15 @@ async fn the_api_works_without_what_is_missing() {
         app.patch_json(&path, &token, &json!({ "cpu_affinity": 1 }))
             .await,
         "1.39.62",
+    );
+    assert_eq!(
+        (&read["last_width"], &read["last_height"]),
+        (&json!(0), &json!(0))
+    );
+    needs(
+        app.patch_json(&path, &token, &json!({ "width": 0, "height": 0 }))
+            .await,
+        "1.39.63",
     );
     let list = ok(app.get("/api/v3/monitors", &token).await);
     assert!(list.to_string().contains("Older still"), "{list}");

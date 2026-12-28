@@ -27,7 +27,8 @@ for how ZoneMinder, zm-api, and a dashboard fit together.
 
 zm-api mirrors one ZoneMinder version (`CUTOVER_ZM_VERSION`) and serves schemas
 back to `MIN_ZM_VERSION`. Between the two it creates its own tables, does without
-the columns listed in `src/util/zm_schema.rs`, and refuses takeover. Against
+the columns listed in `src/util/zm_schema.rs`, and refuses takeover below
+`TAKEOVER_ZM_VERSION`. Against
 anything older it answers 503, changes nothing and leaves the daemons alone. Operators upgrade ZoneMinder itself, and
 zm-api adopts the database at its next start.
 

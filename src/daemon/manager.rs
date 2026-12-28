@@ -1870,7 +1870,51 @@ impl DaemonManager {
         if !self.config.enable_watchdog {
             return Vec::new();
         }
-        self.check_for_hung_processes(max_delay).await
+        let mut hung = self.check_for_hung_processes(max_delay).await;
+        if hung.is_empty() {
+            return hung;
+        }
+        let waiting = self.waiting_for_size().await;
+        hung.retain(|id| !waiting.contains(id));
+        hung
+    }
+
+    /// The `zmc` processes that wait for their camera to give them a size
+    /// (ZoneMinder 1.39.63). Such a process has no shared memory and sleeps
+    /// for up to `ZM_WATCH_MAX_DELAY` between tries, so while the camera is
+    /// offline it looks hung. zmwatch.pl leaves it alone too.
+    async fn waiting_for_size(&self) -> Vec<String> {
+        let Some(db) = &self.db else {
+            return Vec::new();
+        };
+        if crate::util::zm_schema::require_camera_size().is_err() {
+            return Vec::new(); // an older zmc never waits
+        }
+        let monitors = match monitors::Entity::find()
+            .filter(monitors::Column::Type.eq(MonitorType::Ffmpeg))
+            .all(db.as_ref())
+            .await
+        {
+            Ok(monitors) => monitors,
+            Err(e) => {
+                warn!("Could not look for monitors waiting for their camera's size: {e}");
+                return Vec::new();
+            }
+        };
+        let waiting: Vec<u32> = monitors
+            .iter()
+            .filter(|m| crate::repo::monitors::waiting_for_size(m))
+            .map(|m| m.id)
+            .collect();
+        self.processes
+            .read()
+            .await
+            .iter()
+            .filter(|(id, p)| {
+                id.starts_with("zmc ") && p.monitor_id.is_some_and(|m| waiting.contains(&m))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Check for video daemons that appear to be hung: a `zmc` whose capture
@@ -2362,11 +2406,9 @@ impl DaemonManager {
             }
             None => Vec::new(),
         };
-        let zone_specs = pipeline::zone_specs_from_models(
-            &zones,
-            u32::from(monitor.width),
-            u32::from(monitor.height),
-        );
+        let (width, height) = crate::repo::monitors::capture_size(monitor);
+        let (width, height) = (u32::from(width), u32::from(height));
+        let zone_specs = pipeline::zone_specs_from_models(&zones, width, height);
         let events_root = self.zmnext_events_root(monitor).await;
         let mode = pipeline::StoreMode::from_monitor(&monitor.recording, &monitor.analysing);
 
@@ -2478,8 +2520,8 @@ impl DaemonManager {
         // which only the monitor row knows (#128).
         pipeline::fill_monitor_frame(
             &mut value,
-            u32::from(monitor.width),
-            u32::from(monitor.height),
+            width,
+            height,
             &events_root.join("plates").join(monitor_id.to_string()),
             &events_root.join("snapshots").join(monitor_id.to_string()),
         );
@@ -4949,6 +4991,36 @@ mod tests {
             manager.hung_candidates(max).await,
             vec!["zmc -m 7".to_string()]
         );
+    }
+
+    /// A `zmc` that waits for its camera's size has no shared memory and
+    /// sleeps, which is what a hung one looks like.
+    #[tokio::test]
+    async fn a_zmc_waiting_for_its_cameras_size_is_not_hung() {
+        let max = Duration::from_secs(30);
+        let dir = tempfile::tempdir().unwrap();
+        let sized = |id, last_width, last_height| monitors::Model {
+            id,
+            r#type: MonitorType::Ffmpeg,
+            width: 0,
+            height: 0,
+            last_width,
+            last_height,
+            ..crate::ptz::manager::tests::test_monitor()
+        };
+        let db = sea_orm::MockDatabase::new(sea_orm::DatabaseBackend::MySql)
+            .append_query_results([vec![sized(7, 0, 0), sized(8, 1920, 1080)]])
+            .into_connection();
+        let manager = DaemonManager::with_database(DaemonConfig::default(), None, Arc::new(db));
+        manager.set_shm_dir(dir.path());
+        for monitor in [7, 8] {
+            let id = format!("zmc -m {monitor}");
+            let mut p = ManagedProcess::new(&id, &id, "zmc", vec![], true, Some(monitor));
+            p.set_state(ProcessState::Running);
+            p.last_active_at = Some(std::time::Instant::now() - max - Duration::from_secs(1));
+            manager.register_daemon(p).await;
+        }
+        assert_eq!(manager.hung_candidates(max).await, ["zmc -m 8"]);
     }
 
     #[test]

@@ -54,8 +54,10 @@ there instead.
 .B status
 List migrations and whether each has been applied, after a first line that
 says whether the ZoneMinder schema is current for this binary or
+.B DB new enough for takeover
+(zm-api serves it, without what ZoneMinder added since),
 .B DB older than binary
-(zm-api serves it, without what ZoneMinder added since) or
+(the same, and zm-api won't take over ZoneMinder's daemons) or
 .B DB behind binary
 (too old to serve), and what to do about it. Read-only; safe at any time.
 .PP

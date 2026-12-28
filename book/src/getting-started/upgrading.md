@@ -6,8 +6,8 @@ ZoneMinder's tables and daemons alone.
 
 ## What an older 1.39 does without
 
-zm-api follows ZoneMinder 1.39.62. On 1.39.41 to 1.39.61 it runs in passive mode
-and never adds anything to ZoneMinder's tables. What your version doesn't have
+zm-api follows ZoneMinder 1.39.63. It works with 1.39.41 and newer, in passive
+mode only before 1.39.62, and never adds anything to ZoneMinder's tables. What your version doesn't have
 yet reads as ZoneMinder's default, and setting it to anything else is refused
 with a 400 that names the version it needs:
 
@@ -20,6 +20,7 @@ with a 400 that names the version it needs:
 | 1.39.55 | `auto_tag` and `auto_tag_id` on filters |
 | 1.39.57 | `onvif_event_tags` on monitors, `aliases` on AI object classes |
 | 1.39.62 | `cpu_affinity` on monitors, and [takeover](../guide/takeover.md) |
+| 1.39.63 | A `width` and `height` of 0 on an `Ffmpeg` monitor, which takes the size from the camera |
 
 After you upgrade ZoneMinder, restart zm-api so that it sees the new columns.
 
@@ -31,7 +32,7 @@ Back up first:
 mysqldump --single-transaction --routines --triggers zm > zm-backup.sql
 ```
 
-Then upgrade ZoneMinder itself to 1.39.41 or newer, 1.39.62 for everything. That is a development
+Then upgrade ZoneMinder itself to 1.39.41 or newer, 1.39.63 for everything. That is a development
 build for now: Debian and Ubuntu packages are at
 [zmrepo](https://zmrepo.zoneminder.com). ZoneMinder upgrades its own database.
 Restart zm-api afterwards, and it adopts the database as it is:

@@ -5,7 +5,7 @@
 /// ZM_VERSION of the vendored schema snapshot: the version whose
 /// schema equals the baseline migration. The bridge records this in
 /// ZM_DYN_DB_VERSION / ZM_DYN_CURR_VERSION after stamping.
-pub(crate) const CUTOVER_ZM_VERSION: &str = "1.39.62";
+pub(crate) const CUTOVER_ZM_VERSION: &str = "1.39.63";
 
 /// (version, sql) in ascending version order.
 pub(super) const CHAIN: &[(&str, &str)] = &[
@@ -700,5 +700,9 @@ pub(super) const CHAIN: &[(&str, &str)] = &[
     (
         "1.39.62",
         include_str!("../../../db/legacy/zm_update-1.39.62.sql"),
+    ),
+    (
+        "1.39.63",
+        include_str!("../../../db/legacy/zm_update-1.39.63.sql"),
     ),
 ];

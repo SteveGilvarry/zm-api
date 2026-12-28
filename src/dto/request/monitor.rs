@@ -367,10 +367,14 @@ pub struct CreateMonitorRequest {
     #[garde(inner(length(chars, max = 64)))]
     pub pass: Option<String>,
 
-    #[garde(inner(range(min = 1)))]
+    /// The picture's width in pixels. On an `Ffmpeg` monitor, 0 takes the size
+    /// from the camera (ZoneMinder 1.39.63); `last_width` then holds it.
+    #[garde(skip)]
     pub width: Option<u16>,
 
-    #[garde(inner(range(min = 1)))]
+    /// The picture's height in pixels. On an `Ffmpeg` monitor, 0 takes the size
+    /// from the camera (ZoneMinder 1.39.63); `last_height` then holds it.
+    #[garde(skip)]
     pub height: Option<u16>,
 
     #[garde(inner(range(min = 0)))]
@@ -1032,10 +1036,14 @@ pub struct UpdateMonitorRequest {
     #[garde(inner(length(chars, max = 64)))]
     pub pass: Option<String>,
 
-    #[garde(range(min = 1))]
+    /// The picture's width in pixels. On an `Ffmpeg` monitor, 0 takes the size
+    /// from the camera (ZoneMinder 1.39.63); `last_width` then holds it.
+    #[garde(skip)]
     pub width: Option<u16>,
 
-    #[garde(range(min = 1))]
+    /// The picture's height in pixels. On an `Ffmpeg` monitor, 0 takes the size
+    /// from the camera (ZoneMinder 1.39.63); `last_height` then holds it.
+    #[garde(skip)]
     pub height: Option<u16>,
 
     #[garde(range(min = 0))]

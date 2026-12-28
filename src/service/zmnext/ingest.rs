@@ -833,9 +833,10 @@ impl EventIngestor {
             Some(m) => {
                 let storage_id = self.config.default_storage_id.or(m.storage_id);
                 let storage_path = self.storage_path(storage_id).await;
+                let (width, height) = crate::repo::monitors::capture_size(&m);
                 MonitorDims {
-                    width: m.width,
-                    height: m.height,
+                    width,
+                    height,
                     storage_id,
                     storage_path,
                     records: m.recording != Recording::None,

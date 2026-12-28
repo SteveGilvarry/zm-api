@@ -160,6 +160,10 @@ pub struct Model {
     pub width: u16,
     #[sea_orm(column_name = "Height")]
     pub height: u16,
+    #[sea_orm(column_name = "LastWidth")]
+    pub last_width: u16,
+    #[sea_orm(column_name = "LastHeight")]
+    pub last_height: u16,
     #[sea_orm(column_name = "Colours")]
     pub colours: u8,
     #[sea_orm(column_name = "Palette")]

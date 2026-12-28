@@ -68,8 +68,15 @@ pub struct MonitorResponse {
     pub user: Option<String>,
     // The camera's RTSP password (`pass`) is deliberately absent — see
     // `onvif_password` above.
+    /// As typed. 0 on an `Ffmpeg` monitor takes the size from the camera.
     pub width: u16,
+    /// As typed. 0 on an `Ffmpeg` monitor takes the size from the camera.
     pub height: u16,
+    /// The last width zmc took from the camera, for a monitor with no typed
+    /// size. 0 until the camera has been seen. Read only.
+    pub last_width: u16,
+    /// The last height zmc took from the camera. Read only.
+    pub last_height: u16,
     pub colours: u8,
     pub palette: u32,
     pub orientation: String,
@@ -331,6 +338,8 @@ impl From<monitors::Model> for MonitorResponse {
             user: model.user,
             width: model.width,
             height: model.height,
+            last_width: model.last_width,
+            last_height: model.last_height,
             colours: model.colours,
             palette: model.palette,
             orientation: enum_str(&model.orientation),
