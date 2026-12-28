@@ -4,10 +4,11 @@
 # (zm-api) — ${_appname} carries that everywhere paths/files are referenced.
 pkgname=zm-api
 _appname=zm-api
-# pkgver cannot contain '-'; pacman 6.1+ treats '~' as a pre-release that sorts
-# before the final 3.0.0. The actual git tag is the SemVer string in _pkgtag.
-pkgver=3.0.0~alpha2
-_pkgtag=v3.0.0-alpha.2
+# pkgver cannot contain '-'. Letters straight after the number sort before the
+# final 3.0.0. '~' does not do that here as it does in a .deb: pacman takes
+# 3.0.0~alpha2 for newer than 3.0.0. The git tag is the SemVer string in _pkgtag.
+pkgver=3.0.0alpha3
+_pkgtag=v3.0.0-alpha.3
 pkgrel=1
 pkgdesc="ZoneMinder REST API and daemon supervisor"
 arch=('x86_64' 'aarch64')

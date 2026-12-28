@@ -10,7 +10,8 @@
 #   rpm spec     3.0.0 + 0.1.alpha1%{?dist}
 #                                  Version / Release, so the eventual stable
 #                                  (Release: 1) sorts above the pre-release
-#   PKGBUILD     3.0.0~alpha1      pacman's `~` sorts before the empty string
+#   PKGBUILD     3.0.0alpha1       no separator: pacman sorts `~` after the
+#                                  stable release, not before it
 #   PKGBUILD     v3.0.0-alpha.1    _pkgtag, the git tag to fetch
 #
 # Run from the repo root. Exits non-zero on any mismatch.
@@ -56,7 +57,7 @@ pkgver=$(grep -m1 '^pkgver=' "$pkgbuild" | cut -d= -f2)
 pkgtag=$(grep -m1 '^_pkgtag=' "$pkgbuild" | cut -d= -f2)
 
 if [[ -n "$pre" ]]; then
-  expected_pkgver="${base}~${pre//./}"
+  expected_pkgver="${base}${pre//./}"
 else
   expected_pkgver="$base"
 fi
