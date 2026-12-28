@@ -20,7 +20,7 @@ Name:           zm-api
 Version:        3.0.0
 # Pre-release ordering: 0.N.prerel sorts before the stable release.
 # For the stable 3.0.0, set Release back to 1 (plus the dist tag).
-Release:        0.2.alpha2%{?dist}
+Release:        0.3.alpha3%{?dist}
 Summary:        ZoneMinder REST API and daemon supervisor
 
 License:        AGPL-3.0-or-later
@@ -158,6 +158,10 @@ fi
 %config(noreplace) %{_sysconfdir}/%{appname}/zm-api.env
 
 %changelog
+* Mon Dec 28 2026 Steve Gilvarry <SteveGilvarry@users.noreply.github.com> - 3.0.0-0.3.alpha3
+- 3.0.0-alpha.3. Needs ZoneMinder 1.39.62. Media tokens, detector settings for
+  zm-next monitors, and fixes to event totals and live view. See CHANGELOG.md.
+
 * Thu Dec 24 2026 Steve Gilvarry <SteveGilvarry@users.noreply.github.com> - 3.0.0-0.2.alpha2
 - Security release (3.0.0-alpha.2). Closes a way for the service account to
   become root through the package script, and for a user who can edit a monitor

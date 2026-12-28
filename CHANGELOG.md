@@ -8,14 +8,39 @@ recognisable path forward.
 
 ## [Unreleased]
 
+## [3.0.0-alpha.3]
+
 **Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2
 accepted 1.39.57. On anything older than 1.39.62 this version answers 503 and
 changes nothing.
 
-**If a monitor has a saved zm-next pipeline that gives a model by its path**,
-register that model under `/api/v3/ai/models` and enable it before you upgrade.
-Its file has to be in the models directory. The configured model needs nothing.
-Otherwise the monitor runs the default pipeline until the model is registered.
+Installing for the first time? Back up the database, then follow
+[Install](https://zoneminder.github.io/zm-api/getting-started/install.html).
+zm-api starts in passive mode, so it leaves a running ZoneMinder's daemons alone.
+
+### Upgrading from alpha.2
+- Install the new package over the old one. Your settings and signing keys are
+  kept. The service restarts, so in takeover mode the cameras stop recording for
+  a few seconds.
+- **If a monitor has a saved zm-next pipeline that gives a model by its path**,
+  register that model under `/api/v3/ai/models` and enable it before you upgrade.
+  Its file has to be in the models directory. The configured model needs nothing.
+  Otherwise the monitor runs the default pipeline until the model is registered.
+- **If you use zm-next**, update it too. Detector settings, frame rates and
+  detection on the sub stream need a version from 26 December 2026 or later.
+- **If a client deletes archived events**, it now has to unarchive them first.
+  The API answers 409 otherwise.
+
+### Known issues
+- Event search can still return an event that has been deleted.
+- On a monitor zm-next captures, `hw` accepts hardware the server doesn't have.
+  The save succeeds and the monitor then detects nothing. `degraded` in
+  `GET /api/v3/monitors/{id}/zmnext` says so.
+- There are no packages for Ubuntu 22.04, RHEL, Rocky or Alma, and none for arm64
+  on Fedora or openSUSE (#317).
+- There is no apt, dnf or zypper repository yet, so you download each new version
+  from the release page yourself (#68).
+- Live H.265 in Safari has not been checked.
 
 ### Added
 - **Media tokens** (#304). `POST /api/v3/auth/media-token` returns a token that
