@@ -62,6 +62,9 @@ ordering for you — that is the whole reason it exists.
 
 ## Switching
 
+You need ZoneMinder 1.39.62 or newer. Passive mode works from 1.39.41, but on
+anything older than 1.39.62 the switch is refused and ZoneMinder keeps running.
+
 ```bash
 sudo zm-api-takeover            # take over
 sudo zm-api-takeover --revert   # hand back

@@ -26,6 +26,7 @@ pub mod win_acl;
 #[cfg(windows)]
 pub mod win_sys;
 pub mod ws;
+pub mod zm_schema;
 
 use jiff::civil::DateTime as Civil;
 use jiff::Timestamp;

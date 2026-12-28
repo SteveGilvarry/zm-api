@@ -12,6 +12,7 @@ use crate::entity::cron_jobs;
 use crate::error::{AppError, AppResult};
 use crate::server::state::AppState;
 use crate::service::crontab::{self, CrontabStatus};
+use crate::util::zm_schema;
 
 fn not_found(id: u32) -> AppError {
     AppError::NotFoundError(crate::error::Resource {
@@ -71,7 +72,13 @@ async fn check(
     Ok(())
 }
 
+/// A 503 from every call when ZoneMinder is older than its `CronJobs` table.
+fn available() -> AppResult<()> {
+    zm_schema::require_cron_jobs().map_err(AppError::ServiceUnavailableError)
+}
+
 async fn find(state: &AppState, id: u32) -> AppResult<cron_jobs::Model> {
+    available()?;
     cron_jobs::Entity::find_by_id(id)
         .one(state.db())
         .await?
@@ -79,6 +86,7 @@ async fn find(state: &AppState, id: u32) -> AppResult<cron_jobs::Model> {
 }
 
 pub async fn list(state: &AppState) -> AppResult<Vec<CronJobResponse>> {
+    available()?;
     Ok(cron_jobs::Entity::find()
         .order_by_asc(cron_jobs::Column::Id)
         .all(state.db())
@@ -96,6 +104,7 @@ pub async fn create(
     state: &AppState,
     req: CreateCronJobRequest,
 ) -> AppResult<CronJobSavedResponse> {
+    available()?;
     let schedule = stored_schedule(&req.schedule);
     let command = req.command.trim().to_string();
     check(state, &schedule, &command, req.server_id).await?;
@@ -170,6 +179,7 @@ pub async fn update(
 }
 
 pub async fn delete(state: &AppState, id: u32) -> AppResult<CrontabStatus> {
+    available()?;
     let res = cron_jobs::Entity::delete_by_id(id).exec(state.db()).await?;
     if res.rows_affected == 0 {
         return Err(not_found(id));

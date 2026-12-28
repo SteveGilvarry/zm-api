@@ -7,7 +7,7 @@ meant to end up, whenever you choose to switch.
 
 ## What you need
 
-**ZoneMinder 1.39.62 or newer.** That is ZoneMinder's development series; the
+**ZoneMinder 1.39.41 or newer.** That is ZoneMinder's development series; the
 stable 1.38 and 1.36 releases are too old. Upstream publishes development
 builds for Debian and Ubuntu at [zmrepo](https://zmrepo.zoneminder.com).
 
@@ -19,6 +19,10 @@ mysql zm -e "SELECT Value FROM Config WHERE Name = 'ZM_DYN_DB_VERSION'"
 
 On an older ZoneMinder, [upgrade it first](upgrading.md). zm-api installed
 beside one answers every API call with 503 and leaves it alone.
+
+From 1.39.41 up to 1.39.61 zm-api works in passive mode, without the
+[settings ZoneMinder added later](upgrading.md#what-an-older-139-does-without).
+[Takeover](../guide/takeover.md) needs 1.39.62.
 
 ## Packages
 
@@ -90,7 +94,7 @@ sorts after `10-account.conf` and wins.
 > **What the first start does to an existing ZoneMinder database.** The `.deb`
 > and `.rpm` start the service as part of the install, so this happens then.
 >
-> - Schema at ZoneMinder 1.39.62 or later: adopted in place. zm-api records
+> - Schema at ZoneMinder 1.39.41 or later: adopted in place. zm-api records
 >   which upstream updates the schema already has and creates its own tables.
 >   It changes none of ZoneMinder's.
 > - Older schema: nothing is changed. zm-api answers 503, and the journal says

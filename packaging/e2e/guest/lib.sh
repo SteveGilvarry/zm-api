@@ -68,6 +68,11 @@ finish() {
 
 has_zoneminder() { [[ "$E2E_ZM" != "none" ]]; }
 
+# The ZoneMinder here is older than the one zm-api follows (EL9's is): passive
+# mode works, takeover is refused.
+zoneminder_is_older() { zm-api-db status 2>/dev/null | grep '^DB older' >/dev/null; }
+takeover_is_refused() { ! zm-api-takeover "$@"; }
+
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------

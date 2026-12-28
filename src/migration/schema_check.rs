@@ -1,12 +1,16 @@
 //! Is ZoneMinder's schema as new as this build expects (#147)?
 //!
 //! zm-api's queries name the columns of the latest ZoneMinder version it
-//! mirrors. Against an older schema they fail: every monitor read 500s, and
-//! in takeover mode the supervisor can't list monitors, so capture stops.
-//! When the schema is behind, zm-api refuses to serve, doesn't take over
-//! the daemons and doesn't migrate ZoneMinder's tables by itself. The
-//! operator upgrades ZoneMinder, whose own update brings the database along,
-//! or runs `zm-api-db up` on a database already on the migration system.
+//! mirrors. Back to [`MIN_ZM_VERSION`] it does without the few that an older
+//! schema lacks (see `util::zm_schema`): it serves, but leaves the daemons to
+//! ZoneMinder.
+//!
+//! Before that the queries fail: every monitor read 500s, and in takeover
+//! mode the supervisor can't list monitors, so capture stops. When the schema
+//! is that far behind, zm-api refuses to serve, doesn't take over the daemons
+//! and doesn't migrate ZoneMinder's tables by itself. The operator upgrades
+//! ZoneMinder, whose own update brings the database along, or runs
+//! `zm-api-db up` on a database already on the migration system.
 //! `zm-api-db bridge` upgrades the database alone, for one that no older
 //! ZoneMinder still uses.
 
@@ -16,14 +20,18 @@ use sea_orm_migration::MigratorTrait;
 use super::legacy_bridge::{chain::CUTOVER_ZM_VERSION, version_lt};
 use super::stamp::BASELINE_VERSION;
 use super::stamp::{detect_version, migration_recorded, table_exists};
-use super::Migrator;
+use super::{is_mirror, Migrator};
+use crate::util::zm_schema::MIN_ZM_VERSION;
 
 /// Where the database stands against this build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaState {
     /// Up to date, newer, or empty (the baseline creates it).
     Current,
-    /// Older than the ZoneMinder version this build mirrors.
+    /// Older than the ZoneMinder version this build mirrors, and new enough to
+    /// serve without what came later. ZoneMinder says it is at `at`.
+    Older { at: String },
+    /// Too old to serve, or part-way through zm-api's own migrations.
     Behind {
         /// `ZM_DYN_DB_VERSION`, or `None` when the database doesn't say.
         at: Option<String>,
@@ -33,10 +41,22 @@ pub enum SchemaState {
 }
 
 impl SchemaState {
-    /// The message logged at startup and returned with each 503.
+    pub fn is_older(&self) -> bool {
+        matches!(self, SchemaState::Older { .. })
+    }
+
+    /// The message logged at startup and, when behind, returned with each 503.
     pub fn explain(&self) -> Option<String> {
-        let SchemaState::Behind { at, pending } = self else {
-            return None;
+        let (at, pending) = match self {
+            SchemaState::Current => return None,
+            SchemaState::Older { at } => {
+                return Some(format!(
+                    "the ZoneMinder database is at {at}. zm-api works with it, without what \
+                     ZoneMinder added up to {CUTOVER_ZM_VERSION}, and can't take over \
+                     ZoneMinder's daemons. Upgrade ZoneMinder and restart zm-api for the rest"
+                ))
+            }
+            SchemaState::Behind { at, pending } => (at, pending),
         };
         let at = at.as_deref().unwrap_or("an unknown version");
         let how = if pending.is_empty() {
@@ -47,7 +67,7 @@ impl SchemaState {
             "run `zm-api-db up` to upgrade it"
         };
         Some(format!(
-            "the ZoneMinder database is at {at}, older than the {CUTOVER_ZM_VERSION} this zm-api \
+            "the ZoneMinder database is at {at}, older than the {MIN_ZM_VERSION} this zm-api \
              needs. To fix it, {how}. Then restart zm-api"
         ))
     }
@@ -56,10 +76,7 @@ impl SchemaState {
 /// The ZoneMinder mirrors among `pending` migration names (zm-api's own
 /// tables are created at startup and never make a database "behind").
 fn upstream_only(pending: impl IntoIterator<Item = String>) -> Vec<String> {
-    pending
-        .into_iter()
-        .filter(|n| n.starts_with("zm_"))
-        .collect()
+    pending.into_iter().filter(|n| is_mirror(n)).collect()
 }
 
 /// Whether a ZoneMinder version is older than the one this build mirrors.
@@ -77,7 +94,10 @@ fn older(version: &str) -> bool {
 /// - On the migration system, it is behind while ZoneMinder mirrors are
 ///   pending; once `up` has run them it is current, though the mirrors
 ///   leave `ZM_DYN_DB_VERSION` as it was.
-/// - Off it, an older schema needs `bridge`.
+/// - A schema whose ZoneMinder says it is at [`MIN_ZM_VERSION`] or later is
+///   served as it is. One that doesn't say was made by zm-api's migrator, and
+///   `up` brings it along.
+/// - Off the migration system, anything older needs `bridge`.
 pub async fn check(conn: &DatabaseConnection) -> Result<SchemaState, DbErr> {
     if !table_exists(conn, "Monitors").await? {
         return Ok(SchemaState::Current); // fresh: the baseline creates everything
@@ -86,11 +106,15 @@ pub async fn check(conn: &DatabaseConnection) -> Result<SchemaState, DbErr> {
     if version.as_deref().is_some_and(|v| !older(v)) {
         return Ok(SchemaState::Current);
     }
+    let served = version
+        .clone()
+        .filter(|v| !version_lt(v, MIN_ZM_VERSION))
+        .map(|at| SchemaState::Older { at });
     if !migration_recorded(conn, BASELINE_VERSION).await? {
-        return Ok(SchemaState::Behind {
+        return Ok(served.unwrap_or(SchemaState::Behind {
             at: version,
             pending: Vec::new(),
-        });
+        }));
     }
     let pending = upstream_only(
         Migrator::get_pending_migrations(conn)
@@ -101,10 +125,10 @@ pub async fn check(conn: &DatabaseConnection) -> Result<SchemaState, DbErr> {
     Ok(if pending.is_empty() {
         SchemaState::Current
     } else {
-        SchemaState::Behind {
+        served.unwrap_or(SchemaState::Behind {
             at: version,
             pending,
-        }
+        })
     })
 }
 

@@ -105,10 +105,10 @@ jobs:
             {"distro": "opensuse-tumbleweed", "arch": "amd64", "flow": "package"},
             {"distro": "arch", "arch": "amd64", "flow": "package"}
           ]'
-          # Have never run green (#317). zm-api's package builds, but zmrepo
-          # has no ZoneMinder for them that works: on 23 December 2026, EL9
-          # had 1.39.46 against the 1.39.62 zm-api needs, and EL10's needed a
-          # zoneminder-httpd that is not there. They report their result
+          # Have never run green (#317). zm-api's package builds. On 23
+          # December 2026 zmrepo had ZoneMinder 1.39.46 for EL9, too old for
+          # takeover, and its EL10 build needed a zoneminder-httpd that is not
+          # there. They report their result
           # without failing the workflow.
           unproven='[
             {"distro": "rocky-10", "arch": "amd64", "flow": "zoneminder master", "unproven": true},

@@ -39,8 +39,8 @@ ask for a target to be added.
 Release files are signed. To check one, see
 [Check the download](book/src/getting-started/install.md#check-the-download).
 
-**This alpha needs ZoneMinder 1.39.62 or newer**, which today means a development build
-([zmrepo](https://zmrepo.zoneminder.com) has them). The stable 1.38 and 1.36 releases are
+**This alpha needs ZoneMinder 1.39.41 or newer**, which today means a development build
+([zmrepo](https://zmrepo.zoneminder.com) has them). Taking over ZoneMinder's daemons needs 1.39.62. The stable 1.38 and 1.36 releases are
 too old: zm-api answers every API call with 503 on their databases and changes nothing.
 
 **Already running ZoneMinder?** Back up its database, upgrade ZoneMinder itself, then

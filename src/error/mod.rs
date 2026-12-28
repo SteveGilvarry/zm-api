@@ -202,6 +202,11 @@ impl AppError {
         // statement (GH #55).
         let mut too_long_column: Option<String> = None;
         if let DatabaseError(err) = &self {
+            // A setting this ZoneMinder doesn't have: the request is at fault,
+            // and the message is ours, not the driver's.
+            if let Some(why) = crate::util::zm_schema::too_old(err) {
+                return BadRequestError(why.to_string()).response();
+            }
             tracing::error!("database error: {err}");
             too_long_column = value_too_long_column(err);
             message = match &too_long_column {

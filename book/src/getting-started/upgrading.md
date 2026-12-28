@@ -1,8 +1,27 @@
 # Upgrading an existing ZoneMinder
 
-zm-api needs the database of ZoneMinder 1.39.62 or newer. Until it has one it
+zm-api needs the database of ZoneMinder 1.39.41 or newer. Until it has one it
 answers every API call with 503, says why in the journal, and leaves
 ZoneMinder's tables and daemons alone.
+
+## What an older 1.39 does without
+
+zm-api follows ZoneMinder 1.39.62. On 1.39.41 to 1.39.61 it runs in passive mode
+and never adds anything to ZoneMinder's tables. What your version doesn't have
+yet reads as ZoneMinder's default, and setting it to anything else is refused
+with a 400 that names the version it needs:
+
+| Needs | Setting |
+| --- | --- |
+| 1.39.42 | Monitor actions that run on a schedule |
+| 1.39.43 | Scheduled tasks. `/api/v3/cron-jobs` answers 503 |
+| 1.39.45 | `go2rtc_disable_back_channel` on monitors |
+| 1.39.54 | `object_coords` on zones |
+| 1.39.55 | `auto_tag` and `auto_tag_id` on filters |
+| 1.39.57 | `onvif_event_tags` on monitors, `aliases` on AI object classes |
+| 1.39.62 | `cpu_affinity` on monitors, and [takeover](../guide/takeover.md) |
+
+After you upgrade ZoneMinder, restart zm-api so that it sees the new columns.
 
 ## Upgrade ZoneMinder, not just its database
 
@@ -12,7 +31,7 @@ Back up first:
 mysqldump --single-transaction --routines --triggers zm > zm-backup.sql
 ```
 
-Then upgrade ZoneMinder itself to 1.39.62 or newer. That is a development
+Then upgrade ZoneMinder itself to 1.39.41 or newer, 1.39.62 for everything. That is a development
 build for now: Debian and Ubuntu packages are at
 [zmrepo](https://zmrepo.zoneminder.com). ZoneMinder upgrades its own database.
 Restart zm-api afterwards, and it adopts the database as it is:
@@ -56,7 +75,8 @@ journalctl -u zm-api -n 50 | grep -i migrat
 ```
 
 `status` lists every migration and whether it has been applied. Nothing should
-be pending.
+be pending, except the `zm_1_39_…` updates your ZoneMinder doesn't have yet. Those
+are ZoneMinder's to make: don't run `zm-api-db up` for them.
 
 ## Other subcommands
 

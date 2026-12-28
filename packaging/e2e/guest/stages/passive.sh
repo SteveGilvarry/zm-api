@@ -54,16 +54,20 @@ if has_zoneminder; then
   check "zm-api's RTSP server starts" rtsp_server_on
   check "without a second path, a sub stream link says primary" rtsp_link_serves secondary primary
   check "and plays the main stream" rtsp_link_plays secondary 640
-  check "zmc serves a second stream socket" use_second_path camsub
-  check "a sub stream link says secondary" rtsp_link_serves secondary secondary
-  check "and plays the sub stream" rtsp_link_plays secondary 320
-  check "a plain link still plays the main stream" rtsp_link_plays primary 640
-  if has_chromium; then
-    check "WebRTC plays the sub stream" webrtc_plays "stream=secondary&width=320"
-    check "WebRTC over WHEP plays the sub stream" webrtc_plays "mode=whep&stream=secondary&width=320"
+  if zoneminder_is_older; then
+    note "this ZoneMinder has no second stream socket"
+  else
+    check "zmc serves a second stream socket" use_second_path camsub
+    check "a sub stream link says secondary" rtsp_link_serves secondary secondary
+    check "and plays the sub stream" rtsp_link_plays secondary 320
+    check "a plain link still plays the main stream" rtsp_link_plays primary 640
+    if has_chromium; then
+      check "WebRTC plays the sub stream" webrtc_plays "stream=secondary&width=320"
+      check "WebRTC over WHEP plays the sub stream" webrtc_plays "mode=whep&stream=secondary&width=320"
+    fi
+    check "zm-api drops the sub stream once nobody watches" wait_until 40 no_secondary_source
+    check "back to one stream" no_second_path
   fi
-  check "zm-api drops the sub stream once nobody watches" wait_until 40 no_secondary_source
-  check "back to one stream" no_second_path
   check "RTSP server off again" rtsp_server_off
 
   section "ZoneMinder still in charge"
@@ -92,7 +96,11 @@ if has_zoneminder; then
   check "stream socket survives a zm-api restart" test -S "$(socks_dir)/stream_${mid}.sock"
   check "still capturing" wait_until 30 capturing
 
-  check "takeover pre-flight passes" zm-api-takeover --check
+  if zoneminder_is_older; then
+    check "takeover pre-flight refuses an older ZoneMinder" takeover_is_refused --check
+  else
+    check "takeover pre-flight passes" zm-api-takeover --check
+  fi
 fi
 
 finish

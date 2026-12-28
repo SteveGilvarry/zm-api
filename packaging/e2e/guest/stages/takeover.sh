@@ -6,6 +6,17 @@
 mid="$(monitor_id)"
 env_file=/etc/zm-api/zm-api.env
 
+if zoneminder_is_older; then
+  section "Takeover of an older ZoneMinder"
+  check "is refused" takeover_is_refused --yes
+  check "zoneminder.service was not touched" svc_active zoneminder.service
+  check_eq "zmc is still supervised by zmdc.pl" "$(zmdc_pid)" "$(zmc_parent)"
+  check_eq "zm-api is still passive" "APP_DAEMON__ENABLED=false" \
+    "$(grep -E '^APP_DAEMON__ENABLED=' "$env_file")"
+  finish
+  exit 0
+fi
+
 section "A takeover that leaves zm-api down is rolled back"
 # Break zm-api's next start, not ZoneMinder: a wrong database password is read
 # only when the takeover restarts the service. Passive mode is still up, so
