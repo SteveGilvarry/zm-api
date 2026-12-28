@@ -19,6 +19,21 @@ use super::{SearchError, SearchResult};
 /// The zm-api-owned vector index table (additive — never touches ZM's tables).
 const TABLE: &str = "zmnext_event_vectors";
 
+/// How many nearest rows to read for each one wanted. The vector index can't
+/// apply a filter, so rows the filter or a deleted event rules out are dropped
+/// afterwards.
+const OVERSAMPLE: usize = 8;
+
+/// Rows [`VectorStore::prune`] deletes in one statement.
+const PRUNE_BATCH: u64 = 1000;
+
+/// The condition that the event of row `alias` still exists. ZoneMinder's
+/// filters, its web page and zm-api all delete events, and only
+/// zm-api knows this table.
+fn event_exists(alias: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM Events e WHERE e.Id = {alias}.event_id)")
+}
+
 pub struct MariaDbVectorStore {
     db: Arc<DatabaseConnection>,
     /// Fixed embedding width; the `VECTOR(dim)` column is created with this.
@@ -155,13 +170,9 @@ impl VectorStore for MariaDbVectorStore {
     async fn search(&self, q: &Embedding, f: &Filter, k: usize) -> SearchResult<Vec<Hit>> {
         // The HNSW index is used only for `ORDER BY VEC_DISTANCE_COSINE … LIMIT`,
         // and it post-filters, so over-fetch the nearest set then apply the
-        // metadata filter + final LIMIT in the outer query (oversample when a
-        // filter is present to keep recall).
-        let has_filter = !f.monitor_ids.is_empty()
-            || f.from.is_some()
-            || f.to.is_some()
-            || !f.classes.is_empty();
-        let inner_k = if has_filter { (k * 8).max(k) } else { k };
+        // metadata filter + final LIMIT in the outer query.
+        let inner_k = k * OVERSAMPLE;
+        let exists = event_exists("t");
         let (clause, mut fparams) = Self::filter_clause("t", f);
 
         let sql = format!(
@@ -169,7 +180,7 @@ impl VectorStore for MariaDbVectorStore {
                SELECT event_id, monitor_id, ts, classes, `text` AS snippet,
                       VEC_DISTANCE_COSINE(vec, VEC_FromText(?)) AS dist
                FROM {TABLE} ORDER BY dist LIMIT {inner_k}
-             ) t WHERE t.event_id IS NOT NULL{clause} ORDER BY t.dist LIMIT {k}"
+             ) t WHERE {exists}{clause} ORDER BY t.dist LIMIT {k}"
         );
         let mut params = vec![Value::from(Self::vec_text(q))];
         params.append(&mut fparams);
@@ -200,11 +211,12 @@ impl VectorStore for MariaDbVectorStore {
 
     async fn fts(&self, query: &str, f: &Filter, k: usize) -> SearchResult<Vec<Hit>> {
         let (clause, mut fparams) = Self::filter_clause("", f);
+        let exists = event_exists(TABLE);
         let sql = format!(
             "SELECT event_id, ts, `text` AS snippet,
                     MATCH(`text`) AGAINST(? IN NATURAL LANGUAGE MODE) AS score
              FROM {TABLE}
-             WHERE event_id IS NOT NULL
+             WHERE {exists}
                AND MATCH(`text`) AGAINST(? IN NATURAL LANGUAGE MODE){clause}
              ORDER BY score DESC LIMIT {k}"
         );
@@ -237,11 +249,8 @@ impl VectorStore for MariaDbVectorStore {
     async fn similar(&self, event_id: u64, f: &Filter, k: usize) -> SearchResult<Vec<Hit>> {
         // ANN against the stored vector of `event_id`, excluding itself. The
         // index needs ORDER BY VEC_DISTANCE … LIMIT, so over-fetch then filter.
-        let has_filter = !f.monitor_ids.is_empty()
-            || f.from.is_some()
-            || f.to.is_some()
-            || !f.classes.is_empty();
-        let inner_k = if has_filter { (k * 8).max(k) } else { k } + 1; // +1 for self
+        let inner_k = k * OVERSAMPLE + 1; // +1 for self
+        let exists = event_exists("t");
         let (clause, mut fparams) = Self::filter_clause("t", f);
 
         let sql = format!(
@@ -249,7 +258,7 @@ impl VectorStore for MariaDbVectorStore {
                SELECT event_id, monitor_id, ts, classes, `text` AS snippet,
                       VEC_DISTANCE_COSINE(vec, (SELECT vec FROM {TABLE} WHERE event_id = ? LIMIT 1)) AS dist
                FROM {TABLE} ORDER BY dist LIMIT {inner_k}
-             ) t WHERE t.event_id IS NOT NULL AND t.event_id <> ?{clause}
+             ) t WHERE {exists} AND t.event_id <> ?{clause}
              ORDER BY t.dist LIMIT {k}"
         );
         let mut params = vec![Value::from(event_id), Value::from(event_id)];
@@ -279,9 +288,9 @@ impl VectorStore for MariaDbVectorStore {
 
     async fn count(&self, f: &Filter) -> SearchResult<u64> {
         let (clause, params) = Self::filter_clause("", f);
-        let sql = format!(
-            "SELECT COUNT(DISTINCT event_id) AS c FROM {TABLE} WHERE event_id IS NOT NULL{clause}"
-        );
+        let exists = event_exists(TABLE);
+        let sql =
+            format!("SELECT COUNT(DISTINCT event_id) AS c FROM {TABLE} WHERE {exists}{clause}");
         let row = self
             .db
             .query_one_raw(self.st(sql, params))
@@ -290,6 +299,26 @@ impl VectorStore for MariaDbVectorStore {
             .ok_or_else(|| SearchError::Store("count returned no row".into()))?;
         let c: i64 = row.try_get("", "c").unwrap_or(0);
         Ok(c.max(0) as u64)
+    }
+
+    async fn prune(&self) -> SearchResult<u64> {
+        let sql = format!(
+            "DELETE FROM {TABLE} WHERE event_id IS NOT NULL AND NOT {} LIMIT {PRUNE_BATCH}",
+            event_exists(TABLE)
+        );
+        let mut total = 0;
+        loop {
+            let deleted = self
+                .db
+                .execute_raw(self.st(sql.as_str(), vec![]))
+                .await
+                .map_err(|e| SearchError::Store(e.to_string()))?
+                .rows_affected();
+            total += deleted;
+            if deleted < PRUNE_BATCH {
+                return Ok(total);
+            }
+        }
     }
 
     async fn rebuild(&self) -> SearchResult<()> {

@@ -27,6 +27,10 @@ recognisable path forward.
 - In takeover mode, zm-api no longer restarts a `zmc` that waits for an offline
   camera to give it a size.
 
+### Fixed
+- Event search no longer returns or counts deleted events, and the descriptions
+  it kept of them are removed within an hour.
+
 ## [3.0.0-alpha.3]
 
 **Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2

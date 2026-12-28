@@ -81,6 +81,25 @@ async fn cleanup_test_vectors(db: &sea_orm::DatabaseConnection) {
         .await;
 }
 
+/// Search only returns events that still exist.
+async fn insert_events(db: &sea_orm::DatabaseConnection, ids: &[u64], monitor: u32) {
+    for id in ids {
+        db.execute_unprepared(&format!(
+            "REPLACE INTO Events (Id, MonitorId, Name, Cause, StateId) \
+             VALUES ({id}, {monitor}, 'search', 'test', 1)"
+        ))
+        .await
+        .expect("insert event");
+    }
+}
+
+async fn delete_events(db: &sea_orm::DatabaseConnection, ids: &[u64]) {
+    let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    db.execute_unprepared(&format!("DELETE FROM Events WHERE Id IN ({ids})"))
+        .await
+        .expect("delete events");
+}
+
 fn item(event_id: u64, vec: Vec<f32>, classes: &[&str], text: &str) -> UpsertItem {
     UpsertItem {
         event_id,
@@ -111,6 +130,7 @@ async fn mariadb_vector_round_trip() {
     let store = MariaDbVectorStore::new(Arc::new(get_test_db().await.unwrap()), 4);
     store.ensure_schema().await.expect("ensure_schema");
     cleanup_test_vectors(&db).await;
+    insert_events(&db, &TEST_EVENT_IDS, 5).await;
 
     // 5 distinct events so FTS natural-language (50%-frequency rule) behaves.
     store
@@ -207,6 +227,7 @@ async fn mariadb_vector_round_trip() {
         "upsert replaced, not duplicated"
     );
 
+    delete_events(&db, &TEST_EVENT_IDS).await;
     cleanup_test_vectors(&db).await;
 }
 
@@ -302,6 +323,7 @@ async fn search_service_round_trip() {
     ));
     store.ensure_schema().await.expect("ensure_schema");
     cleanup_svc_vectors(&db).await;
+    insert_events(&db, &SVC_EVENT_IDS, SVC_MONITOR).await;
 
     let cfg = SearchConfig {
         enabled: SearchEnabled::On,
@@ -403,5 +425,38 @@ async fn search_service_round_trip() {
         "similar excludes the source event"
     );
 
+    // Something deletes two of the events: zm-api, or ZoneMinder itself.
+    delete_events(&db, &[992_001, 992_002]).await;
+    let ids = |hits: Vec<zm_api::service::search::store::Hit>| {
+        let mut ids: Vec<u64> = hits.iter().map(|h| h.event_id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let left = [992_003, 992_004];
+    let hits = svc.search("person at the door", &mine, 5).await.unwrap();
+    assert_eq!(ids(hits), left, "search returns no deleted event");
+    let words = store.fts("person", &mine, 5).await.unwrap();
+    assert!(words.is_empty(), "nor does the word search: {words:?}");
+    let near = svc.similar(992_003, &mine, 5).await.unwrap();
+    assert_eq!(ids(near), [992_004], "nor does similar");
+    assert_eq!(store.count(&mine).await.unwrap(), 2, "nor are they counted");
+
+    // Their descriptions go too.
+    assert!(store.prune().await.unwrap() >= 2);
+    let kept = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT event_id FROM zmnext_event_vectors \
+             WHERE event_id BETWEEN 992001 AND 992004 ORDER BY event_id",
+        ))
+        .await
+        .unwrap();
+    let kept: Vec<u64> = kept
+        .iter()
+        .map(|r| r.try_get("", "event_id").unwrap())
+        .collect();
+    assert_eq!(kept, left);
+
+    delete_events(&db, &SVC_EVENT_IDS).await;
     cleanup_svc_vectors(&db).await;
 }

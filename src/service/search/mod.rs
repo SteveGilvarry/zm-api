@@ -46,6 +46,9 @@ pub enum SearchError {
     Join(#[from] tokio::task::JoinError),
 }
 
+/// How often the index drops the rows of deleted events.
+const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
 pub type SearchResult<T> = std::result::Result<T, SearchError>;
 
 /// The grounded result of a `/search` query.
@@ -133,6 +136,10 @@ impl SearchService {
         } else {
             store
         };
+
+        if !matches!(backend, Backend::None) {
+            tokio::spawn(prune_forever(store.clone()));
+        }
 
         let http = Arc::new(HttpInference::new(client, &config));
         info!(
@@ -316,6 +323,21 @@ impl SearchService {
         }
         let user = format!("{ctx}\nQUESTION: {query}");
         self.chat.complete(system, &user).await
+    }
+}
+
+/// Drop the rows of deleted events now and every [`PRUNE_EVERY`], so their
+/// descriptions don't outlive them or crowd out events that still exist.
+async fn prune_forever(store: Arc<dyn VectorStore>) {
+    let mut tick = tokio::time::interval(PRUNE_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        match store.prune().await {
+            Ok(0) => {}
+            Ok(n) => info!("event search: dropped {n} index rows of deleted events"),
+            Err(e) => warn!("event search: could not drop the rows of deleted events: {e}"),
+        }
     }
 }
 
