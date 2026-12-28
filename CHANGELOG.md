@@ -17,6 +17,10 @@ recognisable path forward.
   checks that before it stops ZoneMinder. See
   [Upgrading](https://zoneminder.github.io/zm-api/getting-started/upgrading.html#what-an-older-139-does-without).
 
+### Fixed
+- Event search no longer returns or counts deleted events, and the descriptions
+  it kept of them are removed within an hour.
+
 ## [3.0.0-alpha.3]
 
 **Upgrade ZoneMinder to 1.39.62 before you install this version.** alpha.2

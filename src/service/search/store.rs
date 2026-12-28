@@ -84,6 +84,11 @@ pub trait VectorStore: Send + Sync {
     /// Count of distinct events matching the metadata filter (the count tool —
     /// never let the LLM tally).
     async fn count(&self, f: &Filter) -> SearchResult<u64>;
+    /// Drop the rows of events that are gone, and say how many. Searches skip
+    /// them already.
+    async fn prune(&self) -> SearchResult<u64> {
+        Ok(0)
+    }
     /// Re-embed from `Events`/descriptions (used after a backend switch — the
     /// index is derived, so switching backends is a rebuild, not a migration).
     async fn rebuild(&self) -> SearchResult<()>;
