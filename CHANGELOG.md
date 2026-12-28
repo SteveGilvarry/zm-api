@@ -9,6 +9,7 @@ recognisable path forward.
 ## [Unreleased]
 
 ### Added
+- **Packages for Ubuntu 22.04**, on amd64 and arm64.
 - **zm-api works with ZoneMinder 1.39.41 and newer**, where alpha.3 needed
   1.39.62. It changes none of ZoneMinder's tables. A setting your version doesn't
   have yet reads as its default, and changing it is refused with a 400 that names

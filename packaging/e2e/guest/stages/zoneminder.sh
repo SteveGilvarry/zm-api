@@ -15,7 +15,7 @@ case "$E2E_ZM" in
       >/etc/apt/sources.list.d/zoneminder.list
     apt-get update -qq
     # Its postinst creates the database and the zmuser account.
-    sys_install zoneminder >"$ARTIFACTS/zoneminder-install.log" 2>&1 \
+    sys_install "zoneminder${E2E_ZM_VERSION:+=$E2E_ZM_VERSION}" >"$ARTIFACTS/zoneminder-install.log" 2>&1 \
       || { tail -40 "$ARTIFACTS/zoneminder-install.log"; exit 1; }
     ;;
   zmrepo-rpm)

@@ -99,6 +99,8 @@ jobs:
             {"distro": "ubuntu-26.04", "arch": "arm64", "flow": "zoneminder master"},
             {"distro": "ubuntu-24.04", "arch": "amd64", "flow": "zoneminder master"},
             {"distro": "ubuntu-24.04", "arch": "arm64", "flow": "zoneminder master"},
+            {"distro": "ubuntu-22.04", "arch": "amd64", "flow": "zoneminder master"},
+            {"distro": "ubuntu-22.04", "arch": "arm64", "flow": "zoneminder master"},
             {"distro": "debian-13", "arch": "amd64", "flow": "zoneminder master"},
             {"distro": "debian-13", "arch": "arm64", "flow": "zoneminder master"},
             {"distro": "fedora-45", "arch": "amd64", "flow": "package"},

@@ -216,7 +216,7 @@ package that fails is held back while the rest go out.
 
 | Distro | ZoneMinder under test | Flow |
 | --- | --- | --- |
-| Ubuntu 26.04, Ubuntu 24.04 and Debian 13 (amd64, arm64) | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
+| Ubuntu 26.04, 24.04 and 22.04 and Debian 13 (amd64, arm64) | upstream master, from zmrepo | database → zoneminder → install → passive → takeover → revert → upgrade → remove |
 | Rocky 10, Rocky 9 | upstream master, from zmrepo (amd64 only) | same; not shipped and never passed, so a failure doesn't fail the workflow |
 | Fedora 45, openSUSE Tumbleweed, Arch | none published | database → layout → install → passive → upgrade → remove → standalone |
 
