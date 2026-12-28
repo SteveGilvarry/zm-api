@@ -660,6 +660,47 @@ async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
     rig.finish().await;
 }
 
+/// An editor starts from the graph the API gives and saves it back. The worker
+/// then runs what it ran before.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn storing_the_generated_graph_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().canonicalize().unwrap();
+    for file in ["default.onnx", "own.onnx"] {
+        std::fs::write(models.join(file), "12345").unwrap();
+    }
+    let default = models.join("default.onnx");
+    let rig = Rig::new("worker_same", move |c| c.pipeline.model_path = default).await;
+    install_plugins(&rig);
+    let name = common::fixtures::unique_name("own");
+    let _model = register_model(&rig, &name, "own.onnx").await;
+    let monitor = format!("/monitors/{}", rig.monitor);
+    let sub = json!({"second_path": "rtsp://camera.invalid/sub", "analysis_fps_limit": 5.0});
+    rig.send(Method::PATCH, &monitor, sub).await;
+    let own = json!({"model_path": name, "conf_threshold": 0.6, "motion": {"min_cells": 4}});
+    let (status, body) = put_detection(&rig, own).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.add_zone("Active", "0,0 50,0 50,50 0,50").await;
+
+    rig.enable().await;
+    let mut before = rig.pipeline(0).await;
+    let path = format!("{monitor}/pipeline");
+    let given = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(given["stored"], false);
+    let cfg = &given["graph"]["plugins"][0]["cfg"];
+    assert_eq!(cfg["model_path"], json!({ "$model": name }));
+    assert_eq!(cfg["conf_threshold"], 0.6);
+    rig.send(Method::PUT, &path, given["graph"].clone()).await;
+    let after = rig.pipeline(1).await;
+    // It used to take the smallest by itself.
+    assert_eq!(detector(&after)["cfg"]["stream_filter"], json!([1]));
+    before["plugins"][0]["children"][0]["cfg"]["stream_filter"] = json!([1]);
+    assert_eq!(after, before);
+    forget_detection(&rig).await;
+    rig.finish().await;
+}
+
 /// A camera with a sub stream is opened twice: recorded from one, watched from
 /// the other. Edits to the monitor's `SecondPath` reach the worker.
 #[tokio::test]

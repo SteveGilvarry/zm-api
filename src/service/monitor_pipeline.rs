@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult, Resource, ResourceType};
 use crate::repo;
 use crate::server::state::AppState;
 use crate::service::monitor_acl::MonitorScope;
-use crate::service::zmnext::{graph, installed, models::Models, pipeline};
+use crate::service::zmnext::{detection::Detection, graph, installed, models::Models, pipeline};
 
 /// Fetch a monitor's processing graph: the stored one, or the one made from its
 /// settings. 404 if the monitor is unknown or the caller may not see it.
@@ -52,11 +52,16 @@ async fn generated(state: &AppState, monitor_id: u32) -> AppResult<MonitorPipeli
         })?;
     let synopsis = state.config.synopsis.enabled
         && state.config.synopsis.enabled_monitors.contains(&monitor_id);
+    let cfg = &state.config.zmnext.pipeline;
+    let worker = super::monitor_detection::worker(state);
+    let detection = Detection::load(state.db(), cfg, worker.as_deref(), &monitor, synopsis).await?;
     Ok(MonitorPipelineResponse::generated(
         monitor_id,
-        pipeline::default_processing_graph(
-            &state.config.zmnext.pipeline,
+        pipeline::monitor_processing_graph(
+            cfg,
             pipeline::Analysis::from_monitor(&monitor.analysing, synopsis),
+            &detection,
+            pipeline::second_stream(&monitor).is_some(),
         ),
     ))
 }

@@ -27,7 +27,7 @@
 //! `monitors`/`zones` entities directly, so it is fully unit-testable; the thin
 //! [`zone_specs_from_models`] mapper bridges the SeaORM models at the call site.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -439,66 +439,104 @@ fn synopsis_nodes(monitor_id: u32) -> [Value; 2] {
     ]
 }
 
-/// Give the synopsis stages what only the monitor knows: the decoded frame
-/// size (`review_export`, `motion_pixel_diff`; from `Monitors.Width/Height`,
-/// the capture resolution `decode_ffmpeg` outputs at `scale: orig`) and the
-/// plate directory; and `store_snapshot` its directory. A frame size already
-/// set in the graph is kept, a directory never is. With no frame size known
-/// (0), none is set and `review_export` buffers nothing.
-pub fn fill_monitor_frame(
-    doc: &mut Value,
-    width: u32,
-    height: u32,
-    plate_dir: &Path,
-    snapshot_dir: &Path,
-) {
-    fn walk(node: &mut Value, width: u32, height: u32, plate_dir: &str, snapshot_dir: &str) {
-        let kind = node.get("kind").and_then(Value::as_str).map(str::to_string);
-        if kind.as_deref() == Some("store_snapshot") {
-            if let Some(obj) = node.as_object_mut() {
-                let cfg = obj.entry("cfg").or_insert_with(|| json!({}));
-                if let Some(c) = cfg.as_object_mut() {
-                    c.insert("root".into(), json!(snapshot_dir));
-                }
-            }
-        }
-        if matches!(
-            kind.as_deref(),
-            Some("review_export") | Some("motion_pixel_diff")
-        ) {
-            if let Some(obj) = node.as_object_mut() {
-                let cfg = obj.entry("cfg").or_insert_with(|| json!({}));
-                if let Some(c) = cfg.as_object_mut() {
-                    let unset = |c: &serde_json::Map<String, Value>, k: &str| {
-                        c.get(k).and_then(Value::as_u64).unwrap_or(0) == 0
-                    };
-                    if width > 0 && height > 0 {
-                        if unset(c, "frame_width") {
-                            c.insert("frame_width".into(), json!(width));
-                        }
-                        if unset(c, "frame_height") {
-                            c.insert("frame_height".into(), json!(height));
-                        }
-                    }
-                    let exports = c.get("plate_export").and_then(Value::as_bool) == Some(true);
-                    if kind.as_deref() == Some("motion_pixel_diff") && exports {
-                        c.insert("plate_dir".into(), json!(plate_dir));
+/// What only the monitor knows about a pipeline made for it.
+pub struct MonitorFrame {
+    pub monitor_id: u32,
+    /// The size of the main stream's pictures, 0 when unknown.
+    pub width: u32,
+    pub height: u32,
+    pub plate_dir: PathBuf,
+    pub snapshot_dir: PathBuf,
+    /// The monitor runs a stored graph, not the generated pipeline.
+    pub stored: bool,
+}
+
+/// Give the stages of a pipeline what only the monitor knows: the size of the
+/// pictures they get, their directories, and the name `output_mqtt` gives the
+/// broker (which drops a client when another connects by the same name). A size
+/// or name already set in the graph is kept, a directory never is.
+pub fn fill_monitor_frame(doc: &mut Value, monitor: &MonitorFrame) {
+    type Size = Option<(u32, u32)>;
+
+    /// The size of the pictures a `decode_ffmpeg` makes from pictures of size
+    /// `main` in the main stream. `None` when it decodes another stream.
+    fn decoded(node: &Value, main: Size, streams: usize) -> Size {
+        let scale = cfg_value(node, "scale").and_then(Value::as_str);
+        let side = |s: &str| s.parse().ok().filter(|side| *side > 0);
+        match scale.unwrap_or("orig") {
+            "720p" => return Some((1280, 720)),
+            scale => {
+                if let Some((w, h)) = scale.split_once('x') {
+                    if let (Some(w), Some(h)) = (side(w), side(h)) {
+                        return Some((w, h));
                     }
                 }
             }
         }
-        if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
-            for child in children.iter_mut() {
-                walk(child, width, height, plate_dir, snapshot_dir);
-            }
+        let stream = cfg_value(node, "stream_filter")
+            .and_then(|ids| ids.get(0))
+            .and_then(Value::as_u64);
+        match stream {
+            Some(MAIN_STREAM) => main,
+            None if streams < 2 => main,
+            _ => None,
         }
     }
-    let plate_dir = plate_dir.to_string_lossy().into_owned();
-    let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
-    if let Some(plugins) = doc.get_mut("plugins").and_then(Value::as_array_mut) {
-        for p in plugins.iter_mut() {
-            walk(p, width, height, &plate_dir, &snapshot_dir);
+
+    /// Whether a `kind` stage has to be told the size of its pictures. The
+    /// `lpr` and `privacy_mask` stages find it out themselves.
+    fn needs_size(kind: &str, stored: bool) -> bool {
+        match kind {
+            "review_export" | "motion_pixel_diff" => true,
+            "lpr" | "privacy_mask" => false,
+            _ => stored && super::graph::may_set(kind, "frame_width"),
         }
+    }
+
+    fn walk(node: &mut Value, size: Size, main: Size, streams: usize, monitor: &MonitorFrame) {
+        let kind = node["kind"].as_str().unwrap_or_default().to_string();
+        let is_unset = |node: &Value, key: &str| {
+            !cfg_value(node, key).is_some_and(|v| v.as_u64().unwrap_or(0) > 0)
+        };
+        if let Some((width, height)) = size.filter(|_| needs_size(&kind, monitor.stored)) {
+            for (key, side) in [("frame_width", width), ("frame_height", height)] {
+                if is_unset(node, key) {
+                    set_cfg(node, key, json!(side));
+                }
+            }
+        }
+        match kind.as_str() {
+            "store_snapshot" => set_cfg(node, "root", json!(monitor.snapshot_dir)),
+            "motion_pixel_diff" if cfg_value(node, "plate_export") == Some(&json!(true)) => {
+                set_cfg(node, "plate_dir", json!(monitor.plate_dir));
+            }
+            "output_mqtt" => {
+                let name = cfg_value(node, "client_id").and_then(Value::as_str);
+                if name.is_none_or(str::is_empty) {
+                    let name = format!("zm-next-{}", monitor.monitor_id);
+                    set_cfg(node, "client_id", json!(name));
+                }
+            }
+            _ => {}
+        }
+        let size = match kind.as_str() {
+            "decode_ffmpeg" => decoded(node, main, streams),
+            _ => size,
+        };
+        let children = node.get_mut("children").and_then(Value::as_array_mut);
+        for child in children.into_iter().flatten() {
+            walk(child, size, main, streams, monitor);
+        }
+    }
+
+    let main = (monitor.width > 0 && monitor.height > 0).then_some((monitor.width, monitor.height));
+    let streams = doc
+        .pointer("/plugins/0/cfg/streams")
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    let plugins = doc.get_mut("plugins").and_then(Value::as_array_mut);
+    for node in plugins.into_iter().flatten() {
+        walk(node, main, main, streams, monitor);
     }
 }
 
@@ -545,6 +583,30 @@ pub fn default_processing_graph(cfg: &PipelineConfig, analysis: Analysis) -> Val
     }
     processing.iter_mut().for_each(without_model);
     json!({ "plugins": processing })
+}
+
+/// The graph a monitor with none stored runs, so that storing it changes nothing
+/// but its zones: with the monitor's detector settings, and the stream its
+/// detector looks at. `sub_stream`: the worker opens the camera's second stream.
+pub fn monitor_processing_graph(
+    cfg: &PipelineConfig,
+    analysis: Analysis,
+    detection: &super::detection::Detection,
+    sub_stream: bool,
+) -> Value {
+    let mut graph = default_processing_graph(cfg, analysis);
+    let mut settings = detection.for_graph();
+    // A stored graph gets the second stream only if it asks for it.
+    let generated = json!({"plugins": [{"children": graph["plugins"].clone()}]});
+    if sub_stream
+        && detection.applies.contains(&"stream_filter")
+        && !settings.contains_key("stream_filter")
+        && wants_sub_stream(&generated, false)
+    {
+        settings.insert("stream_filter".into(), json!([SUB_STREAM]));
+    }
+    set_detection(&mut graph, &settings);
+    graph
 }
 
 /// Compose a worker pipeline from a **stored processing graph** (the free graph)
@@ -1841,13 +1903,7 @@ mod tests {
             Path::new("/e"),
             Analysis::Synopsis,
         );
-        fill_monitor_frame(
-            &mut doc,
-            1920,
-            1080,
-            Path::new("/e/plates/3"),
-            Path::new("/e/snapshots/3"),
-        );
+        fill_monitor_frame(&mut doc, &frame(1920, 1080, false));
         fn check(node: &Value, seen: &mut Vec<String>) {
             let kind = node["kind"].as_str().unwrap_or_default();
             let allowed: Option<&[&str]> = match kind {
@@ -1885,6 +1941,62 @@ mod tests {
         );
     }
 
+    fn frame(width: u32, height: u32, stored: bool) -> MonitorFrame {
+        MonitorFrame {
+            monitor_id: 3,
+            width,
+            height,
+            plate_dir: "/e/plates/3".into(),
+            snapshot_dir: "/e/snapshots/3".into(),
+            stored,
+        }
+    }
+
+    /// zm-next's picture stages do nothing until they are told the size of the
+    /// pictures they get, which is the decoder's, not always the camera's.
+    #[test]
+    fn a_stored_graphs_stages_are_told_the_size_of_their_pictures() {
+        let size = |decode: Value, streams: usize, stored: bool| {
+            let mut doc = json!({"plugins": [{ "kind": "capture_rtsp_multi",
+                "cfg": {"streams": vec![json!({}); streams]},
+                "children": [{ "kind": "decode_ffmpeg", "cfg": decode, "children": [
+                    { "kind": "detect_pose", "children": [{ "kind": "store_snapshot" }] },
+                    { "kind": "lpr" }, { "kind": "tracker" }] }] }]});
+            fill_monitor_frame(&mut doc, &frame(1920, 1080, stored));
+            let stages = &doc["plugins"][0]["children"][0]["children"];
+            assert!(stages[1].pointer("/cfg/frame_width").is_none(), "{doc}");
+            assert!(stages[2].get("cfg").is_none(), "{doc}");
+            let of = |node: &Value| {
+                (node["cfg"]["frame_width"].as_u64()).zip(node["cfg"]["frame_height"].as_u64())
+            };
+            assert_eq!(of(&stages[0]), of(&stages[0]["children"][0]), "{doc}");
+            of(&stages[0])
+        };
+        assert_eq!(size(json!({}), 1, true), Some((1920, 1080)));
+        assert_eq!(size(json!({"scale": "720p"}), 1, true), Some((1280, 720)));
+        assert_eq!(size(json!({"scale": "640x360"}), 2, true), Some((640, 360)));
+        assert_eq!(size(json!({"scale": "0x0"}), 1, true), Some((1920, 1080)));
+        // Two streams: only the main one's size is known.
+        assert_eq!(size(json!({}), 2, true), None);
+        assert_eq!(size(json!({"stream_filter": [1]}), 2, true), None);
+        assert_eq!(
+            size(json!({"stream_filter": [0]}), 2, true),
+            Some((1920, 1080))
+        );
+        // The generated pipeline stays as it was.
+        assert_eq!(size(json!({}), 1, false), None);
+    }
+
+    /// A broker drops a client when another connects by the same name.
+    #[test]
+    fn each_monitor_has_its_own_name_at_the_broker() {
+        let mut doc = json!({"plugins": [{ "kind": "output_mqtt" },
+            { "kind": "output_mqtt", "cfg": { "client_id": "mine" } }]});
+        fill_monitor_frame(&mut doc, &frame(0, 0, true));
+        assert_eq!(doc["plugins"][0]["cfg"]["client_id"], "zm-next-3");
+        assert_eq!(doc["plugins"][1]["cfg"]["client_id"], "mine");
+    }
+
     #[test]
     fn fill_sets_the_frame_size_and_plate_dir_but_keeps_explicit_values() {
         let mut doc = json!({ "plugins": [ { "kind": "capture_rtsp_multi", "children": [
@@ -1893,13 +2005,7 @@ mod tests {
             { "kind": "decode_ffmpeg", "children": [
                 { "kind": "motion_pixel_diff", "cfg": { "plate_export": true, "frame_width": 640 } } ] }
         ] } ] });
-        fill_monitor_frame(
-            &mut doc,
-            1920,
-            1080,
-            Path::new("/e/plates/3"),
-            Path::new("/e/snapshots/3"),
-        );
+        fill_monitor_frame(&mut doc, &frame(1920, 1080, false));
         let kids = &doc["plugins"][0]["children"];
         let review = &kids[0]["children"][0]["cfg"];
         assert_eq!(
@@ -1917,7 +2023,7 @@ mod tests {
 
         // Unknown size: nothing set.
         let mut doc = json!({ "plugins": [ { "kind": "review_export", "cfg": {} } ] });
-        fill_monitor_frame(&mut doc, 0, 0, Path::new("/p"), Path::new("/s"));
+        fill_monitor_frame(&mut doc, &frame(0, 0, false));
         assert!(doc["plugins"][0]["cfg"].get("frame_width").is_none());
     }
 
@@ -1930,13 +2036,7 @@ mod tests {
                   "cfg": { "plate_export": true, "plate_dir": "/etc" } } ] },
             { "kind": "store_snapshot" }
         ] });
-        fill_monitor_frame(
-            &mut doc,
-            640,
-            480,
-            Path::new("/e/plates/3"),
-            Path::new("/e/snapshots/3"),
-        );
+        fill_monitor_frame(&mut doc, &frame(640, 480, false));
         assert_eq!(doc["plugins"][0]["cfg"]["root"], "/e/snapshots/3");
         assert_eq!(doc["plugins"][1]["cfg"]["root"], "/e/snapshots/3");
         assert_eq!(

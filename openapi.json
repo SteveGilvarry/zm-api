@@ -42720,7 +42720,7 @@
           },
           "schema": {
             "type": "object",
-            "description": "The JSON Schema of the plugin's settings, as zm-next wrote it. zm-api adds\n`x-server: true` to a setting it won't take from a client."
+            "description": "The JSON Schema of the plugin's settings, as zm-next wrote it, with two\nchanges. `x-server: true` marks a setting zm-api won't take from a client,\nand `decode_detect`'s `hw` lists only what this server can use."
           },
           "version": {
             "type": [

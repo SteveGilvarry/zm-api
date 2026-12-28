@@ -243,6 +243,18 @@ impl Detection {
         out
     }
 
+    /// `effective` as a stored graph takes it: a model of the monitor's own by
+    /// name, and the server's by leaving it out.
+    pub fn for_graph(&self) -> Settings {
+        let mut out = self.effective.clone();
+        if let Some(name) = out.remove("model_path") {
+            if Some(&name) != self.defaults.get("model_path") {
+                out.insert("model_path".into(), json!({ "$model": name }));
+            }
+        }
+        out
+    }
+
     /// What is wrong with the choice of model or stream, which no schema says.
     pub fn conflicts(settings: &Settings, models: &Models, second_stream: bool) -> Vec<PathError> {
         let mut errors = Vec::new();

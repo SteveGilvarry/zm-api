@@ -2516,14 +2516,16 @@ impl DaemonManager {
             }
         }
 
-        // The synopsis stages need the decoded frame size and a plate directory,
-        // which only the monitor row knows (#128).
         pipeline::fill_monitor_frame(
             &mut value,
-            width,
-            height,
-            &events_root.join("plates").join(monitor_id.to_string()),
-            &events_root.join("snapshots").join(monitor_id.to_string()),
+            &pipeline::MonitorFrame {
+                monitor_id,
+                width,
+                height,
+                plate_dir: events_root.join("plates").join(monitor_id.to_string()),
+                snapshot_dir: events_root.join("snapshots").join(monitor_id.to_string()),
+                stored: own_graph,
+            },
         );
 
         // Shared inference (Phase 1): when enabled, route detection to the per-GPU

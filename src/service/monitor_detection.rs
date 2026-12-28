@@ -34,7 +34,7 @@ async fn visible(
         })
 }
 
-fn worker(state: &AppState) -> Option<std::path::PathBuf> {
+pub(super) fn worker(state: &AppState) -> Option<std::path::PathBuf> {
     Some(state.daemon_manager.as_ref()?.zmcore_installed()?.0)
 }
 
