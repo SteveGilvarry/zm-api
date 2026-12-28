@@ -73,8 +73,9 @@ pub struct ZmNextPluginsResponse {
 pub struct ZmNextPlugin {
     pub kind: String,
     pub version: Option<String>,
-    /// The JSON Schema of the plugin's settings, as zm-next wrote it. zm-api adds
-    /// `x-server: true` to a setting it won't take from a client.
+    /// The JSON Schema of the plugin's settings, as zm-next wrote it, with two
+    /// changes. `x-server: true` marks a setting zm-api won't take from a client,
+    /// and `decode_detect`'s `hw` lists only what this server can use.
     #[schema(value_type = Object)]
     pub schema: Value,
 }

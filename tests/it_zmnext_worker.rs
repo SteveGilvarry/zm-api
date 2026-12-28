@@ -290,6 +290,31 @@ async fn enabling_a_monitor_keeps_its_zones() {
     rig.finish().await;
 }
 
+/// A monitor that is switched off stays off whichever engine it is given.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn changing_the_engine_leaves_a_switched_off_monitor_off() {
+    let rig = Rig::new("worker_off", |_| {}).await;
+    let monitor = format!("/monitors/{}", rig.monitor);
+    rig.send(Method::PATCH, &monitor, json!({"capturing": "None"}))
+        .await;
+    let nothing_started = || async {
+        let ids = rig.manager.list_daemon_ids().await;
+        assert!(ids.is_empty(), "started {ids:?}");
+        assert!(given(rig.dir.path(), 0).is_none(), "a worker was started");
+    };
+    rig.enable().await;
+    nothing_started().await;
+    let graph = json!({"plugins": [{"kind": "decode_detect", "cfg": {}}]});
+    rig.send(Method::PUT, &format!("{monitor}/pipeline"), graph)
+        .await;
+    nothing_started().await;
+    rig.send(Method::DELETE, &format!("{monitor}/zmnext"), json!({}))
+        .await;
+    nothing_started().await;
+    rig.finish().await;
+}
+
 /// Switching back to zmc stops the worker; two processes would otherwise hold
 /// the camera and both record it.
 #[tokio::test]
@@ -635,6 +660,47 @@ async fn a_worker_zm_infer_keeps_failing_gets_its_own_model() {
     rig.finish().await;
 }
 
+/// An editor starts from the graph the API gives and saves it back. The worker
+/// then runs what it ran before.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn storing_the_generated_graph_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().canonicalize().unwrap();
+    for file in ["default.onnx", "own.onnx"] {
+        std::fs::write(models.join(file), "12345").unwrap();
+    }
+    let default = models.join("default.onnx");
+    let rig = Rig::new("worker_same", move |c| c.pipeline.model_path = default).await;
+    install_plugins(&rig);
+    let name = common::fixtures::unique_name("own");
+    let _model = register_model(&rig, &name, "own.onnx").await;
+    let monitor = format!("/monitors/{}", rig.monitor);
+    let sub = json!({"second_path": "rtsp://camera.invalid/sub", "analysis_fps_limit": 5.0});
+    rig.send(Method::PATCH, &monitor, sub).await;
+    let own = json!({"model_path": name, "conf_threshold": 0.6, "motion": {"min_cells": 4}});
+    let (status, body) = put_detection(&rig, own).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.add_zone("Active", "0,0 50,0 50,50 0,50").await;
+
+    rig.enable().await;
+    let mut before = rig.pipeline(0).await;
+    let path = format!("{monitor}/pipeline");
+    let given = rig.send(Method::GET, &path, json!({})).await;
+    assert_eq!(given["stored"], false);
+    let cfg = &given["graph"]["plugins"][0]["cfg"];
+    assert_eq!(cfg["model_path"], json!({ "$model": name }));
+    assert_eq!(cfg["conf_threshold"], 0.6);
+    rig.send(Method::PUT, &path, given["graph"].clone()).await;
+    let after = rig.pipeline(1).await;
+    // It used to take the smallest by itself.
+    assert_eq!(detector(&after)["cfg"]["stream_filter"], json!([1]));
+    before["plugins"][0]["children"][0]["cfg"]["stream_filter"] = json!([1]);
+    assert_eq!(after, before);
+    forget_detection(&rig).await;
+    rig.finish().await;
+}
+
 /// A camera with a sub stream is opened twice: recorded from one, watched from
 /// the other. Edits to the monitor's `SecondPath` reach the worker.
 #[tokio::test]
@@ -776,6 +842,7 @@ impl FakeSocket {
                 let hello = json!({
                     "protocol": {"canonical": 1, "control": 1}, "zm_next": {"version": "0.1.0"},
                     "state": "running", "plugins": [], "control_peer": true,
+                    "hw": {"backends": ["vaapi"]},
                 });
                 let hello = build_control_message(0x14, 0, hello.to_string().as_bytes());
                 stream.write_all(&hello).await.unwrap();
@@ -1061,7 +1128,7 @@ fn install_plugins(rig: &Rig) {
             "motion": {"type": "object", "additionalProperties": false,
                        "properties": {"min_cells": {"type": "integer", "minimum": 0}}},
             "stream_filter": {"type": "array", "maxItems": 1, "items": {"type": "integer"}},
-            "hw": {"type": "string", "enum": ["auto", "cpu", "cuda"]},
+            "hw": {"type": "string", "enum": ["auto", "cpu", "cuda", "metal", "vaapi"]},
             "decode_path": {"type": "string"},
             "zones": {"type": "array", "x-server": true}}}),
     );
@@ -1260,6 +1327,48 @@ async fn settings_the_worker_refuses_are_put_back() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let pipeline = rig.pipeline(1).await;
     assert_eq!(detector(&pipeline)["cfg"]["conf_threshold"], 0.8);
+    socket.task.abort();
+    forget_detection(&rig).await;
+    rig.finish().await;
+}
+
+/// Hardware the installed zm-next wasn't built for would be saved, and then the
+/// monitor would detect nothing. It isn't offered, and is refused.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn hardware_the_server_lacks_is_not_offered() {
+    let rig = Rig::new("worker_hw", |_| {}).await;
+    install_plugins(&rig);
+    // No worker to ask yet: only what this system can never have is left out.
+    let elsewhere = if cfg!(target_os = "macos") {
+        "cuda"
+    } else {
+        "metal"
+    };
+    let (status, body) = put_detection(&rig, json!({ "hw": elsewhere })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let graph = json!({"plugins": [{"kind": "decode_detect", "cfg": { "hw": elsewhere }}]});
+    let path = format!("/monitors/{}/pipeline/validate", rig.monitor);
+    let check = rig.send(Method::POST, &path, graph).await;
+    assert_eq!(check["errors"][0]["path"], "plugins[0].cfg.hw", "{check}");
+
+    rig.enable().await;
+    rig.pipeline(0).await;
+    let socket = FakeSocket::open(&rig);
+    rig.router().keep_events_for(&[rig.monitor]).await;
+    rig.worker_says(|w| w.control_peer).await;
+
+    let body = rig.send(Method::GET, "/zmnext/plugins", json!({})).await;
+    let hw = &body["plugins"][0]["schema"]["properties"]["hw"];
+    assert_eq!(hw["enum"], json!(["auto", "vaapi"]), "{body}");
+    for lacking in ["cpu", "cuda", "metal"] {
+        let (status, body) = put_detection(&rig, json!({ "hw": lacking })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{lacking}: {body}");
+        assert_eq!(body["details"][0][0], "hw", "{body}");
+    }
+
+    let (status, body) = put_detection(&rig, json!({"hw": "vaapi"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     socket.task.abort();
     forget_detection(&rig).await;
     rig.finish().await;

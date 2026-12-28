@@ -353,10 +353,8 @@ async fn a_recording_is_counted_like_one_of_zmcs() {
         rig.send(EVENT_RECORDING_SAVED, at(30), &saved).await;
     }
 
-    let mut rows = Vec::new();
     let mut total = None;
     for _ in 0..100 {
-        rows = rig.rows().await;
         let store = storage::Entity::find_by_id(store.id).one(&db).await;
         total = store.unwrap().unwrap().disk_space;
         if total == Some(1548) {
@@ -364,6 +362,8 @@ async fn a_recording_is_counted_like_one_of_zmcs() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // After the total, which is written last.
+    let rows = rig.rows().await;
     let sizes: Vec<_> = rows.iter().map(|r| r.disk_space).collect();
     assert_eq!(sizes, [Some(1024), Some(524)]);
     assert_eq!(total, Some(1548));

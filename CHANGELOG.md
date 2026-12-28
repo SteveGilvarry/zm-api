@@ -30,6 +30,21 @@ recognisable path forward.
 ### Fixed
 - Event search no longer returns or counts deleted events, and the descriptions
   it kept of them are removed within an hour.
+- zm-next: `hw` only takes hardware the server can use. Before, a wrong choice was
+  saved and the monitor detected nothing. `GET /api/v3/zmnext/plugins` lists the
+  choices that are left. `cpu` needs shared inference.
+- zm-next: moving a switched-off monitor to or from zm-next, or saving its
+  pipeline, no longer starts its capture for a few seconds.
+- zm-next: `GET /api/v3/monitors/{id}/pipeline` on a monitor with no pipeline of
+  its own includes the monitor's detection settings and the stream it detects on.
+  Saving that pipeline used to lose them.
+- zm-next: the pipeline of a monitor with the synopsis on can be saved. It was
+  refused for not having a picture size, which zm-api fills in itself.
+- zm-next: stages in a saved pipeline that work on pictures, such as pose
+  detection and snapshots, are told the picture size. Without it they did nothing.
+- zm-next: each monitor connects to the MQTT broker under its own name,
+  `zm-next-<monitor id>`. They shared one, so with two monitors the broker kept
+  dropping one of them.
 
 ## [3.0.0-alpha.3]
 

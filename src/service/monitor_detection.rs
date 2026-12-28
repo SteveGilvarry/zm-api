@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 
 use super::monitor_acl::MonitorScope;
 use super::monitor_pipeline::{
-    apply_to_worker, available, invalid_pipeline, models, reload_worker, runs_here, WorkerApply,
+    apply_to_worker, available, invalid_pipeline, limit_hardware, models, reload_worker, runs_here,
+    WorkerApply,
 };
 use crate::dto::response::monitor_detection::*;
 use crate::entity::monitors;
@@ -33,7 +34,7 @@ async fn visible(
         })
 }
 
-fn worker(state: &AppState) -> Option<std::path::PathBuf> {
+pub(super) fn worker(state: &AppState) -> Option<std::path::PathBuf> {
     Some(state.daemon_manager.as_ref()?.zmcore_installed()?.0)
 }
 
@@ -95,13 +96,14 @@ pub async fn replace(
         ));
     };
     let schema = worker(state).and_then(|w| installed::schema(&w, "decode_detect"));
-    let schema = schema.ok_or_else(|| {
+    let mut schema = schema.ok_or_else(|| {
         AppError::ServiceUnavailableError(
             "the zm-next installed on this server has no plugin schemas to check settings with; \
              it needs a newer zm-next"
                 .into(),
         )
     })?;
+    limit_hardware(state, &mut schema);
     let mut errors = problems(&settings, &schema);
     if errors.is_empty() {
         errors = Detection::conflicts(
@@ -198,6 +200,9 @@ pub async fn plugins(state: &AppState) -> AppResult<ZmNextPluginsResponse> {
         .filter_map(|p| {
             let version = p.version().map(str::to_string);
             let mut schema = p.schema?;
+            if p.kind == "decode_detect" {
+                limit_hardware(state, &mut schema);
+            }
             let settings = schema.get_mut("properties").and_then(Value::as_object_mut);
             for (key, rules) in settings.into_iter().flatten() {
                 if let (false, Some(rules)) = (graph::may_set(&p.kind, key), rules.as_object_mut())
