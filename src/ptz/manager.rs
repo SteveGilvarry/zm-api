@@ -655,6 +655,8 @@ pub(crate) mod tests {
             pass: None,
             width: 1920,
             height: 1080,
+            last_width: 0,
+            last_height: 0,
             colours: 4,
             palette: 0,
             orientation: Orientation::Rotate0,

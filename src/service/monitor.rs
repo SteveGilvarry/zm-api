@@ -181,6 +181,7 @@ async fn reorient_zones<C: sea_orm::ConnectionTrait>(
     if before.orientation == after.orientation {
         return Ok(());
     }
+    let (width, height) = repo::monitors::capture_size(after);
     let zs = zones::Entity::find()
         .filter(zones::Column::MonitorId.eq(after.id))
         .all(conn)
@@ -190,8 +191,8 @@ async fn reorient_zones<C: sea_orm::ConnectionTrait>(
             &z.coords,
             &before.orientation,
             &after.orientation,
-            after.width,
-            after.height,
+            width,
+            height,
         ) else {
             continue;
         };
@@ -200,6 +201,22 @@ async fn reorient_zones<C: sea_orm::ConnectionTrait>(
         am.update(conn).await?;
     }
     Ok(())
+}
+
+/// 0 means that zmc takes the size from the camera, which it does for an
+/// `Ffmpeg` monitor only, from ZoneMinder 1.39.63.
+fn check_size(kind: &MonitorType, width: Option<u16>, height: Option<u16>) -> AppResult<()> {
+    if width != Some(0) && height != Some(0) {
+        return Ok(());
+    }
+    if *kind != MonitorType::Ffmpeg {
+        return Err(AppError::BadRequestError(
+            "width and height must be at least 1. Only an Ffmpeg monitor takes its size from the \
+             camera"
+                .to_string(),
+        ));
+    }
+    crate::util::zm_schema::require_camera_size().map_err(AppError::BadRequestError)
 }
 
 /// The monitor ids a `LinkedMonitors` expression names, or why zmc couldn't
@@ -253,6 +270,7 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
     info!("Creating new monitor: {}.", req.name);
     // Creating needs unrestricted access, so every monitor is visible.
     check_linked_monitors(req.linked_monitors.as_deref(), &MonitorScope::All)?;
+    check_size(&req.r#type, req.width, req.height)?;
 
     // Convert string values to their corresponding enum types
     let monitor_type = req.r#type.clone();
@@ -327,6 +345,9 @@ pub async fn create(state: &AppState, req: CreateMonitorRequest) -> AppResult<Mo
         pass: Set(req.pass),
         width: req.width.map_or(NotSet, Set),
         height: req.height.map_or(NotSet, Set),
+        // zmc writes these, and no client may.
+        last_width: NotSet,
+        last_height: NotSet,
         colours: req.colours.map_or(NotSet, Set),
         palette: req.palette.map_or(NotSet, Set),
         orientation: orientation.map_or(NotSet, Set),
@@ -544,6 +565,16 @@ pub async fn update(
     )?;
 
     ensure_may_read_files(scope, &monitor_model, &req)?;
+
+    // Another type can't do without the size an Ffmpeg monitor may not have.
+    let kind = req.r#type.as_ref().unwrap_or(&monitor_model.r#type);
+    let leaves_ffmpeg = monitor_model.r#type == MonitorType::Ffmpeg && *kind != MonitorType::Ffmpeg;
+    let stored = |v| leaves_ffmpeg.then_some(v);
+    check_size(
+        kind,
+        req.width.or(stored(monitor_model.width)),
+        req.height.or(stored(monitor_model.height)),
+    )?;
 
     // The row as it was, to stop its daemons with after the save.
     let before = monitor_model.clone();

@@ -7,6 +7,23 @@ use sea_orm::{
 };
 use std::sync::Arc;
 
+/// The width and height zmc captures at. Without a typed size it takes them
+/// from the camera, and this is the last size it saw, or 0 before the first.
+pub fn capture_size(m: &entity::monitors::Model) -> (u16, u16) {
+    if m.width > 0 && m.height > 0 {
+        (m.width, m.height)
+    } else {
+        (m.last_width, m.last_height)
+    }
+}
+
+/// Whether zmc has yet to learn this monitor's size from its camera. It has no
+/// shared memory until then.
+pub fn waiting_for_size(m: &entity::monitors::Model) -> bool {
+    let (width, height) = capture_size(m);
+    m.r#type == entity::sea_orm_active_enums::MonitorType::Ffmpeg && (width == 0 || height == 0)
+}
+
 /// Monitor repository for database operations
 pub struct MonitorRepository {
     db: Arc<DatabaseConnection>,
@@ -176,4 +193,25 @@ where
 {
     monitor.delete(conn).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::sea_orm_active_enums::MonitorType;
+
+    #[test]
+    fn a_typed_size_comes_before_the_cameras() {
+        let mut m = crate::ptz::manager::tests::test_monitor();
+        m.r#type = MonitorType::Ffmpeg;
+        (m.last_width, m.last_height) = (2560, 1440);
+        assert_eq!(capture_size(&m), (1920, 1080));
+        m.height = 0;
+        assert_eq!(capture_size(&m), (2560, 1440));
+        assert!(!waiting_for_size(&m));
+        m.last_height = 0;
+        assert!(waiting_for_size(&m));
+        m.r#type = MonitorType::Local;
+        assert!(!waiting_for_size(&m), "only Ffmpeg asks the camera");
+    }
 }

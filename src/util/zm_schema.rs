@@ -41,6 +41,7 @@ pub struct Added {
 enum Default {
     Bool(i8),
     TinyUnsigned(u8),
+    SmallUnsigned(u16),
     BigUnsigned(u64),
     Text(&'static str),
     NullText,
@@ -51,6 +52,7 @@ impl Default {
         match self {
             Default::Bool(v) => v.into(),
             Default::TinyUnsigned(v) => v.into(),
+            Default::SmallUnsigned(v) => v.into(),
             Default::BigUnsigned(v) => v.into(),
             Default::Text(v) => v.to_string().into(),
             Default::NullText => None::<String>.into(),
@@ -63,6 +65,7 @@ impl Default {
         match self {
             Default::Bool(v) => v.to_string(),
             Default::TinyUnsigned(v) => format!("CAST({v} AS UNSIGNED)"),
+            Default::SmallUnsigned(v) => format!("CAST({v} AS UNSIGNED)"),
             Default::BigUnsigned(v) => format!("CAST({v} AS UNSIGNED)"),
             Default::Text(v) => format!("'{v}'"),
             Default::NullText => "CAST(NULL AS CHAR)".into(),
@@ -99,6 +102,18 @@ pub const COLUMNS: &[Added] = &[
     added("AI_Object_Classes", "Aliases", "1.39.57", Default::NullText),
     added("Monitors", "ONVIF_Event_Tags", "1.39.57", Default::Bool(0)),
     added("Monitors", "CPUAffinity", "1.39.62", Default::Bool(0)),
+    added(
+        "Monitors",
+        "LastWidth",
+        "1.39.63",
+        Default::SmallUnsigned(0),
+    ),
+    added(
+        "Monitors",
+        "LastHeight",
+        "1.39.63",
+        Default::SmallUnsigned(0),
+    ),
 ];
 
 /// The table added since [`MIN_ZM_VERSION`], and the version that added it.
@@ -182,6 +197,17 @@ pub fn require_cron_jobs() -> Result<(), String> {
             CRON_JOBS.1
         )),
         _ => Ok(()),
+    }
+}
+
+/// Err when ZoneMinder is too old to take a monitor's size from its camera.
+pub fn require_camera_size() -> Result<(), String> {
+    match missing().and_then(|m| m.columns.iter().find(|c| c.column == "LastWidth").copied()) {
+        Some(added) => Err(format!(
+            "a width or height of 0, for the camera's own size, needs ZoneMinder {} or newer",
+            added.since
+        )),
+        None => Ok(()),
     }
 }
 

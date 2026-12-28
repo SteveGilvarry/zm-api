@@ -1,9 +1,9 @@
-//! The columns ZoneMinder 1.39.45-62 added or widened, through the API:
+//! The columns ZoneMinder 1.39.45-63 added or widened, through the API:
 //! monitors' go2rtc backchannel, ONVIF event tags, CPU affinity and frame-rate
-//! limit, zones' object box, filters that tag their events, object-class
+//! limit, a size taken from the camera, zones' object box, filters that tag their events, object-class
 //! aliases, and the wider user language.
 //!
-//! Requires the test database at 1.39.62:
+//! Requires the test database at 1.39.63:
 //!   APP_PROFILE=test-db cargo nextest run --test it_zm_1_39_57_fields --run-ignored all
 
 use crate::common;
@@ -82,6 +82,81 @@ async fn cpu_affinity_and_slow_frame_rates_round_trip() {
         .patch_json(&path, &token, &json!({ "cpu_affinity": 2 }))
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
+}
+
+/// A size of 0 leaves it to the camera, which only an Ffmpeg monitor can do.
+/// zmc keeps what it saw in `last_width` and `last_height`.
+#[tokio::test]
+#[ignore = "requires the test database (APP_PROFILE=test-db)"]
+async fn an_ffmpeg_monitor_can_take_its_size_from_the_camera() {
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let app = TestApp::spawn().await;
+    let token = superuser_token();
+    let new = |kind: &str, size: u16| {
+        json!({ "name": unique_name("Auto"), "type": kind, "path": "rtsp://192.0.2.1/a",
+                "capturing": "None", "width": size, "height": size })
+    };
+    let r = app
+        .post_json("/api/v3/monitors", &token, &new("Remote", 0))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
+    assert!(r.text().contains("Ffmpeg"), "{}", r.text());
+
+    let r = app
+        .post_json("/api/v3/monitors", &token, &new("Ffmpeg", 0))
+        .await;
+    assert!(r.status().is_success(), "{}", r.text());
+    let made: serde_json::Value = r.json();
+    let id = made["id"].as_u64().unwrap() as u32;
+    let _m = RowGuard::monitor(id);
+    let row = |db: sea_orm::DatabaseConnection| async move {
+        zm_api::repo::monitors::find_by_id(&db, id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let before = row(app.db.clone()).await;
+    assert!(zm_api::repo::monitors::waiting_for_size(&before));
+
+    // zmc sees the camera.
+    let mut seen: zm_api::entity::monitors::ActiveModel = before.into();
+    seen.last_width = Set(2560);
+    seen.last_height = Set(1440);
+    seen.update(&app.db).await.unwrap();
+
+    // A client that sends back an older row doesn't undo that.
+    let path = format!("/api/v3/monitors/{id}");
+    let r = app
+        .patch_json(
+            &path,
+            &token,
+            &json!({ "width": 0, "height": 0, "last_width": 0, "last_height": 0 }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
+    let got: serde_json::Value = r.json();
+    assert_eq!((&got["width"], &got["height"]), (&json!(0), &json!(0)));
+    assert_eq!(
+        (&got["last_width"], &got["last_height"]),
+        (&json!(2560), &json!(1440))
+    );
+    let after = row(app.db.clone()).await;
+    assert_eq!(zm_api::repo::monitors::capture_size(&after), (2560, 1440));
+
+    // Another type needs a size, sent with it or already there.
+    let r = app
+        .patch_json(&path, &token, &json!({ "type": "Remote" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", r.text());
+    let r = app
+        .patch_json(
+            &path,
+            &token,
+            &json!({ "type": "Remote", "width": 640, "height": 480 }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text());
 }
 
 #[tokio::test]

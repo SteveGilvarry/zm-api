@@ -2,8 +2,8 @@
 //!
 //! zm-api's queries name the columns of the latest ZoneMinder version it
 //! mirrors. Back to [`MIN_ZM_VERSION`] it does without the few that an older
-//! schema lacks (see `util::zm_schema`): it serves, but leaves the daemons to
-//! ZoneMinder.
+//! schema lacks (see `util::zm_schema`): it serves, but before
+//! [`TAKEOVER_ZM_VERSION`] leaves the daemons to ZoneMinder.
 //!
 //! Before that the queries fail: every monitor read 500s, and in takeover
 //! mode the supervisor can't list monitors, so capture stops. When the schema
@@ -22,6 +22,11 @@ use super::stamp::BASELINE_VERSION;
 use super::stamp::{detect_version, migration_recorded, table_exists};
 use super::{is_mirror, Migrator};
 use crate::util::zm_schema::MIN_ZM_VERSION;
+
+/// The oldest ZoneMinder whose daemons zm-api takes over. Unlike
+/// [`CUTOVER_ZM_VERSION`] it doesn't rise with every mirrored version: raise it
+/// when supervising needs something newer.
+pub const TAKEOVER_ZM_VERSION: &str = "1.39.62";
 
 /// Where the database stands against this build.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,16 +50,33 @@ impl SchemaState {
         matches!(self, SchemaState::Older { .. })
     }
 
+    /// Whether zm-api may supervise this ZoneMinder's daemons.
+    pub fn allows_takeover(&self) -> bool {
+        match self {
+            SchemaState::Current => true,
+            SchemaState::Older { at } => !version_lt(at, TAKEOVER_ZM_VERSION),
+            SchemaState::Behind { .. } => false,
+        }
+    }
+
     /// The message logged at startup and, when behind, returned with each 503.
     pub fn explain(&self) -> Option<String> {
         let (at, pending) = match self {
             SchemaState::Current => return None,
             SchemaState::Older { at } => {
+                let takeover = if self.allows_takeover() {
+                    String::new()
+                } else {
+                    format!(
+                        ", and can't take over ZoneMinder's daemons, which needs \
+                         {TAKEOVER_ZM_VERSION}"
+                    )
+                };
                 return Some(format!(
                     "the ZoneMinder database is at {at}. zm-api works with it, without what \
-                     ZoneMinder added up to {CUTOVER_ZM_VERSION}, and can't take over \
-                     ZoneMinder's daemons. Upgrade ZoneMinder and restart zm-api for the rest"
-                ))
+                     ZoneMinder added up to {CUTOVER_ZM_VERSION}{takeover}. Upgrade ZoneMinder \
+                     and restart zm-api for the rest"
+                ));
             }
             SchemaState::Behind { at, pending } => (at, pending),
         };
@@ -147,6 +169,23 @@ mod tests {
         assert!(older("1.39.22"));
         assert!(!older(CUTOVER_ZM_VERSION));
         assert!(!older("1.39.99"));
+    }
+
+    #[test]
+    fn takeover_has_its_own_oldest_version() {
+        let older = |at: &str| SchemaState::Older { at: at.into() };
+        assert!(SchemaState::Current.allows_takeover());
+        assert!(older(TAKEOVER_ZM_VERSION).allows_takeover());
+        let m = older(TAKEOVER_ZM_VERSION).explain().unwrap();
+        assert!(!m.contains("take over"), "{m}");
+        assert!(!older("1.39.61").allows_takeover());
+        let m = older("1.39.61").explain().unwrap();
+        assert!(m.contains("needs 1.39.62"), "{m}");
+        let behind = SchemaState::Behind {
+            at: Some("1.39.62".into()),
+            pending: vec![],
+        };
+        assert!(!behind.allows_takeover());
     }
 
     #[test]

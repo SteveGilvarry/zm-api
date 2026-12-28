@@ -28,11 +28,16 @@
 
 use std::sync::Arc;
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, FromQueryResult, Statement};
+use sea_orm::{
+    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
+    FromQueryResult, QueryFilter, Statement,
+};
 use serde::Serialize;
 use tracing::{debug, info, warn};
 
 use crate::configure::maintenance::TelemetryConfig;
+use crate::entity::monitors;
+use crate::entity::sea_orm_active_enums::MonitorType;
 
 /// The value the Perl sends when its geolocation lookups fail. Reused so the
 /// receiver sees a shape it already handles.
@@ -216,40 +221,26 @@ impl TelemetryService {
         let monitor_count = count("SELECT COUNT(*) AS n FROM Monitors WHERE Deleted = 0").await;
         let event_count = count("SELECT COUNT(*) AS n FROM Events").await;
 
-        #[derive(FromQueryResult)]
-        struct MonitorRow {
-            id: u32,
-            name: String,
-            r#type: String,
-            width: u32,
-            height: u32,
-            colours: u8,
-            path: Option<String>,
-        }
-
-        let monitors = MonitorRow::find_by_statement(Statement::from_string(
-            backend,
-            "SELECT Id AS id, Name AS name, Type AS type, Width AS width, \
-                    Height AS height, Colours AS colours, Path AS path \
-             FROM Monitors WHERE Deleted = 0",
-        ))
-        .all(self.db.as_ref())
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|m| {
-            let is_local = m.r#type.eq_ignore_ascii_case("local");
-            MonitorReport {
-                path: scrub_monitor_path(m.path.as_deref().unwrap_or(""), is_local),
-                id: m.id,
-                name: m.name,
-                r#type: m.r#type,
-                width: m.width,
-                height: m.height,
-                colours: m.colours,
-            }
-        })
-        .collect();
+        let monitors = monitors::Entity::find()
+            .filter(monitors::Column::Deleted.eq(0))
+            .all(self.db.as_ref())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let is_local = m.r#type == MonitorType::Local;
+                let (width, height) = crate::repo::monitors::capture_size(&m);
+                MonitorReport {
+                    path: scrub_monitor_path(m.path.as_deref().unwrap_or(""), is_local),
+                    id: m.id,
+                    name: m.name,
+                    r#type: m.r#type.to_value(),
+                    width: width.into(),
+                    height: height.into(),
+                    colours: m.colours,
+                }
+            })
+            .collect();
 
         Ok(TelemetryReport {
             uuid: self.uuid().await,
